@@ -65,3 +65,9 @@ A running table that can be dropped into the budget app when work resumes:
 |---|---|---|---|---|---|---|---|---|
 
 Also keep a short list of **changes to the budget**: new lines needed, lines to retire, and amounts to update, each with the month it takes effect.
+
+---
+
+## Updates from Desktop
+
+<!-- Desktop chats: add dated lines here, e.g. "- 2026-11-20: Energy DD rising to £185/mo from Dec 2026 (Octopus)". Claude Code folds these into the file above and clears this section. -->
