@@ -1,6 +1,6 @@
 # Reay Family Budget — Context for Debit Order / Utility Management
 
-> Paste this into a Claude Desktop chat, or add it as a knowledge file in a Claude Desktop Project.
+> Read live by the Home project in Claude Desktop from `E:\Vaab Coding\Budget Tool\DESKTOP_CONTEXT.md`. Updated by Claude Code alongside code changes.
 > Source of truth for the app itself: the `Budget Tool` repo (VS Code / Claude Code). Last refreshed: 19 Nov 2026.
 > Budget figures below were seeded in April 2026 and may be out of date. Treat them as a baseline, not current fact.
 
