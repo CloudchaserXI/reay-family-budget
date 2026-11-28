@@ -14,6 +14,8 @@ The stored budget plan has drifted from the April seed and, as stored, runs abou
 
 **Open banking, honestly.** It failed twice on access (TrueLayer sandbox-only; GoCardless closed to new signups) and the third provider, Enable Banking, is coded but never activated. Decision on 28 Nov 2026: **park it**, prove the matching flow with CSV imports first, then try Enable Banking in a single time-boxed afternoon if daily automatic updates are still wanted. The downstream pipeline (mappings, categoriser, actuals) is shared, so switching source later is cheap.
 
+**Timeline agreed 28 Nov 2026.** December 2026 is a deliberate stress test: salaries arrive early, Christmas spending is high, nothing is typical. Expect to tweak the matching, the plan brief and the budget lines through December in conversation with Jarryd; routine, full use starts with the January 2027 month, which begins on the 25 Dec 2026 payday (a Friday).
+
 **Where we need to get to**, in order:
 1. First real import: export a Halifax CSV for the dates the Banking tab shows (23 Oct 2026 to today), import, review the matches, fix whatever the real data shows. Then make it a weekly habit and a monthly sit-down (section 7, Monthly workflow).
 2. A budget that matches reality: lines agreed with Jarryd, test months removed, actuals flowing.
@@ -185,6 +187,7 @@ Things in the data that look like mistakes or need a decision (raise with Jarryd
 
 **Conventions**
 - Files are CRLF. Git shows "LF will be replaced by CRLF" warnings; ignore them.
+- Vercel Hobby allows **12 serverless functions** per deployment; `api/` is at 10. New endpoints should be actions on an existing route (see `api/plan.js`), not new files.
 - Secrets live only in Vercel env vars. The Supabase anon key in `index.html` is public by design. Never put the service-role key, DB password or API keys in the repo (it is public).
 - Budget months run payday to payday: `start_date` is the 25th of the previous calendar month, or the Friday before when the 25th is a weekend (`closestWorkingDay25` in `index.html`). A transaction on the 24th belongs to the previous month. `monthIdFor()` implements this and returns null before the first month.
 - Variance = budget − actual. Surplus = income − all outgoings. Effective budget for a month = `month_budgets` override if present, else `budget_items.budget_amount`.

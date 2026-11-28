@@ -63,6 +63,8 @@ Monthly, five categories. Variance = budget − actual. Surplus = income − all
 
 ## Monthly workflow (agreed 28 Nov 2026)
 
+- **December 2026 is a stress test**, not the pattern: salaries early, Christmas spending, one-offs everywhere. Expect the budget lines and the plan to be tweaked through December; routine use from the January 2027 month (which starts on the 25 Dec payday) onward.
+
 - **The budget month runs payday to payday.** Charlie is paid on the 25th; Jarryd gets his payslip on the 27th/28th and is paid on the last day of the month. The month called "December" therefore runs from the 25 Nov payday to 24 Dec, and most of the month's direct debits go out in its first week. When the 25th falls on a weekend the month starts on the Friday before (assumed: banks pay early; confirm on the first weekend payday).
 - **Salaries are not typed in.** Both land in the first week of the budget month (25th and month-end; the Friday before when that falls on a weekend) and arrive through the statement import as credits, where they match the `Charlie` and `Jarryd` income lines. Jarryd's pay varies, so once a salary credit is confirmed the app sets that month's income budget to the amount that actually arrived; the plan for the month uses real income. The payslip is only for checking the amount. Bonuses and other one-offs go in as ad-hoc income.
 - **The monthly sit-down is on or just after the 1st**, once Jarryd's pay has landed: export a Halifax CSV from the previous cut-off to today, import it, confirm the pending matches, add the month's one-offs, press Generate on the Plan tab, edit, confirm. Weekly imports in between keep the picture current.
