@@ -52,6 +52,19 @@ One job per tab; anything that duplicates another tab gets removed.
 
 **Visual identity (28 Nov):** naval-aviation instrument panel. Barlow / Barlow Condensed from Google Fonts (cached by the service worker), tabular numerals, deep navy with an ember-orange accent (`ember` scale in the Tailwind config), faint radar grid on the body, ember hairline under the nav, active tab underlined in ember. **Dark mode** uses Tailwind's class strategy: a tiny inline script sets `html.dark` before paint from `localStorage.theme` or the device setting, the ☾/☀ button in the nav toggles it, and a block in the `<style>` remaps every colour utility the app uses (`.dark .bg-white`, `.dark .text-slate-600`, …). When you add a new colour class, check it in dark mode; if it reads wrong, add a line to that block. New icon set (`icon.svg` → `icons/*.png` via `npx sharp-cli`): jet climbing through an ember bezel on navy.
 
+## 0c. What is left, in order (28 Nov 2026, late evening)
+
+**Jarryd, not Claude:**
+1. Finish the Banking review of the November/December import (income rows first: SALARIES = Charlie, REAY J = Jarryd; Skip transfers between your own accounts). Every decision becomes a rule.
+2. Plan tab: enter the two Halifax cards under Debts (balance, APR, minimum), December's one-offs, the savings balance; press Generate; edit; Confirm. First real plan.
+3. Enable Banking: sign up, create the app (Restricted Production), download the private key, note the Application ID, register the redirect URL, add the three env vars in Vercel, redeploy, connect Lloyds from the Banking tab. Steps in section 3 and OPEN_BANKING_SETUP.md.
+4. Tidy the budget lines in Edit plan on the Budget tab (reorder, retire what is dead, fix Doggy Day Care, decide Charlie Hair's category).
+
+**Claude, once the above has run on real data:**
+5. Read the first real plan and the Vercel function log; tune the brief and the matcher on what the real data shows.
+6. If the Enable Banking pull brings the card accounts: switch Credit Card Payments to a transfer rule and let card purchases itemise.
+7. December is the stress test; routine from the January 2027 month (starts 25 Dec).
+
 ## 1. Read this first (one minute)
 
 - **What it is:** a family budget app. One `index.html` (React 18 via ESM CDN, no build step) + a handful of Vercel serverless functions in `api/` + a Supabase Postgres database. Live at **https://reay-family-budget.vercel.app**. Installable as a phone app ("Maverick").
@@ -79,7 +92,7 @@ Expect `200`. Open it in the browser pane and you should see the Reay Family log
 | Login (Supabase Auth email/password) | Working. Demo mode button also present. |
 | Dashboard, Budget (enter actuals per month), History, Goals, Privacy page | Deployed; page renders with no console errors; module script parses cleanly. Not clicked through while logged in during the review (Claude has no password). |
 | AI Savings Suggestion panel (`/api/ai-savings`) | **Working live.** `ANTHROPIC_API_KEY` is set in Vercel (confirmed by a real round-trip). Uses `claude-haiku-4-5-20251001`. |
-| PWA: manifest, icons, service worker | Working. Service worker is cache-first for the app shell, so **every change to `index.html` needs a `CACHE_NAME` bump in `sw.js`** (now `reay-budget-v32`). |
+| PWA: manifest, icons, service worker | Working. Service worker is cache-first for the app shell, so **every change to `index.html` needs a `CACHE_NAME` bump in `sw.js`** (now `reay-budget-v33`). |
 | Database | 5 categories, 45 active budget lines, 4 goals, 2 months (**November 2026** `start_date 2026-10-23` = baseline; **December 2026** `start_date 2026-11-25` = first live month; the three empty test months and their 120 overrides were deleted on 28 Nov), **0 actuals entered**. Bank tables exist and are empty; `ob_transaction_mappings` gained `month_id` and a unique key on `transaction_id` by migration. |
 
 ### Built, awaiting first real run

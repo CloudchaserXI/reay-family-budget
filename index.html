@@ -445,6 +445,7 @@ function Budget({d,session}){
   const[newItemAmt,setNewItemAmt]=useState('');
   const[saving,setSaving]=useState(false);
   const[editMode,setEditMode]=useState(false);
+  const ROW='grid grid-cols-[minmax(0,1fr)_6.5rem_6.5rem_2.5rem] sm:grid-cols-[minmax(0,1fr)_7.5rem_7.5rem_4.5rem_3rem] items-center gap-x-3';
   // Leaving edit mode closes any open editors.
   const leaveEdit=()=>{setEditMode(false);setEditBudgetKey(null);setEditNameKey(null);setEditActualKey(null);setAddingTo(null);setShowAddAdhoc(false);};
   // Move a line up or down within its category; sort_order is rewritten 1..n for the whole category.
@@ -566,13 +567,14 @@ function Budget({d,session}){
       stat('Left to spend',gbp(totalExpenses-actualOut),totalExpenses-actualOut>=0?'text-emerald-300':'text-red-300'),
       stat('Surplus (plan)',gbp(surplus),surplus>=0?'text-emerald-300':'text-red-300')
     ),
-    editMode&&React.createElement('p',{className:'text-xs text-ember-600 px-1'},'Edit mode: click a name to rename, a budget to change it for this month or for good, use ▲▼ to reorder, "retire" to remove a line from now on. Actuals cannot be typed over; they come from the bank, plus any cash amount you add.'),
+    editMode&&React.createElement('p',{className:'text-xs text-ember-600 px-1'},'Edit mode · click a name to rename · click a budget to change it for this month or for good · ▲▼ reorder · retire removes a line from now on · actuals come from the bank, plus any cash amount you add'),
     goalsFundingAmt>0&&React.createElement('p',{className:'text-xs text-slate-400 px-1'},'Extra after Goals Funding on the plan: '+gbp(extraAfterGoals)+'. Disposable income '+pct(surplus,totalIncome)+'.'),
-    selectedMonth&&React.createElement('div',{className:'flex items-center px-5 text-xs font-semibold text-slate-400 uppercase tracking-wide'},
-      React.createElement('div',{className:'flex-1'},'Item'),
-      React.createElement('div',{className:'w-24 text-right'},'Budget'),
-      React.createElement('div',{className:'w-24 text-right'},'Actual'),
-      React.createElement('div',{className:'w-20 text-right hidden sm:block'},'Left')
+    selectedMonth&&React.createElement('div',{className:ROW+' px-5 text-xs font-semibold text-slate-400 uppercase tracking-wide'},
+      React.createElement('div',null,'Item'),
+      React.createElement('div',{className:'text-right'},'Budget'),
+      React.createElement('div',{className:'text-right'},'Actual'),
+      React.createElement('div',{className:'text-right hidden sm:block'},'Left'),
+      React.createElement('div',null)
     ),
     ...[...categories].sort((a,b)=>a.sort_order-b.sort_order).map(cat=>{
       const catItems=items.filter(i=>i.category_id===cat.id);
@@ -580,17 +582,15 @@ function Budget({d,session}){
       const catActual=catItems.reduce((s,i)=>s+(getActual(i.id)||0),0)+(cat.name==='Income'?adhocTotal:0);
       const isOpen=expanded[cat.id]!==false;
       return React.createElement('div',{key:cat.id,className:'bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden'},
-        React.createElement('button',{className:'w-full flex items-center justify-between px-5 py-3.5 hover:bg-slate-50 transition-colors text-left',style:{borderLeft:`4px solid ${CAT_COLORS[cat.name]||'#94a3b8'}`},onClick:()=>toggle(cat.id)},
-          React.createElement('div',{className:'flex items-center gap-3'},
-            React.createElement('span',{className:'font-bold text-slate-800'},cat.name),
+        React.createElement('button',{className:'w-full '+ROW+' px-5 py-3.5 hover:bg-slate-50 transition-colors text-left text-sm',style:{borderLeft:`4px solid ${CAT_COLORS[cat.name]||'#94a3b8'}`},onClick:()=>toggle(cat.id)},
+          React.createElement('div',{className:'flex items-center gap-3 min-w-0'},
+            React.createElement('span',{className:'font-bold text-slate-800 font-display text-base'},cat.name),
             React.createElement(Badge,{color:'slate'},`${catItems.length}${cat.name==='Income'&&adhocForMonth.length>0?` +${adhocForMonth.length}`:''}`)
           ),
-          React.createElement('div',{className:'flex items-center gap-2 text-sm'},
-            React.createElement('span',{className:'w-24 text-right font-semibold text-slate-600'},gbp(catBudget)),
-            React.createElement('span',{className:'w-24 text-right font-semibold '+(cat.name!=='Income'&&catActual>catBudget?'text-red-600':'text-slate-800')},mid?gbp(catActual):''),
-            React.createElement('span',{className:'w-20 text-right hidden sm:block text-xs '+(cat.name==='Income'?'text-slate-400':(catBudget-catActual>=0?'text-emerald-600':'text-red-600'))},mid&&!(cat.name==='Income'&&catActual===0)?gbp(cat.name==='Income'?catActual-catBudget:catBudget-catActual):''),
-            React.createElement('span',{className:'text-slate-400 text-xs ml-1'},isOpen?'▲':'▼')
-          )
+          React.createElement('span',{className:'text-right font-semibold text-slate-600'},gbp(catBudget)),
+          React.createElement('span',{className:'text-right font-semibold '+(cat.name!=='Income'&&catActual>catBudget?'text-red-600':'text-slate-800')},mid?gbp(catActual):''),
+          React.createElement('span',{className:'text-right hidden sm:block text-xs '+(cat.name==='Income'?'text-slate-400':(catBudget-catActual>=0?'text-emerald-600':'text-red-600'))},mid&&!(cat.name==='Income'&&catActual===0)?gbp(cat.name==='Income'?catActual-catBudget:catBudget-catActual):''),
+          React.createElement('span',{className:'text-slate-400 text-xs text-right'},isOpen?'▲':'▼')
         ),
         isOpen&&React.createElement('div',{className:'divide-y divide-slate-50'},
           ...catItems.map(item=>{
@@ -599,34 +599,34 @@ function Budget({d,session}){
             const txs=txFor(item.id);const manual=getManual(item.id);
             const isEditB=editBudgetKey===item.id,isEditN=editNameKey===item.id,isEditA=editActualKey===item.id,showTx=openTx===item.id;
             return React.createElement('div',{key:item.id,className:'group'},
-              React.createElement('div',{className:'flex items-center px-5 py-2.5 gap-2 hover:bg-slate-50/80'},
-                isEditN?React.createElement('input',{type:'text',className:'flex-1 border border-slate-300 rounded-lg px-2 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-slate-200',value:editVal,onChange:e=>setEditVal(e.target.value),onKeyDown:e=>{if(e.key==='Enter')saveName(item.id);if(e.key==='Escape')setEditNameKey(null)},autoFocus:true}):React.createElement('div',{className:'flex-1 flex items-center gap-1 min-w-0'},
+              React.createElement('div',{className:ROW+' px-5 py-2.5 hover:bg-slate-50/80'},
+                isEditN?React.createElement('input',{type:'text',className:'min-w-0 border border-slate-300 rounded-lg px-2 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-slate-200',value:editVal,onChange:e=>setEditVal(e.target.value),onKeyDown:e=>{if(e.key==='Enter')saveName(item.id);if(e.key==='Escape')setEditNameKey(null)},autoFocus:true}):React.createElement('div',{className:'flex items-center gap-1 min-w-0'},
                   editMode&&React.createElement('span',{className:'flex flex-col leading-none text-slate-300'},React.createElement('button',{onClick:()=>moveItem(item,-1),className:'hover:text-slate-700 text-[10px]',title:'Move up'},'▲'),React.createElement('button',{onClick:()=>moveItem(item,1),className:'hover:text-slate-700 text-[10px]',title:'Move down'},'▼')),
                   (editMode&&!item.is_locked)?React.createElement('div',{className:'text-sm text-slate-700 font-medium cursor-pointer hover:text-slate-900 hover:bg-slate-100 px-2 py-1 rounded truncate',title:'Click to rename',onClick:()=>{setEditNameKey(item.id);setEditVal(item.name);}},item.name):React.createElement('div',{className:'text-sm text-slate-700 font-medium px-2 py-1 rounded truncate'},item.name),
                   (()=>{const ov=mid&&monthBudgets.find(b=>b.month_id===mid&&b.item_id===item.id);return ov&&Math.abs(parseFloat(ov.budget_amount)-parseFloat(item.budget_amount))>0.004?React.createElement('span',{title:'This month '+gbp2(ov.budget_amount)+' · standing '+gbp2(item.budget_amount),className:'text-[9px] text-ember-500'},'●'):null;})()
                 ),
                 mid
                   ?isEditB
-                    ?React.createElement('div',{className:'flex items-center justify-end gap-1'},
+                    ?React.createElement('div',{className:'col-span-2 flex items-center justify-end gap-1'},
                         React.createElement('input',{type:'number',step:'0.01',className:'w-20 border border-purple-300 rounded-lg px-2 py-1 text-sm text-right focus:outline-none focus:ring-2 focus:ring-purple-200',value:editVal,onChange:e=>setEditVal(e.target.value),onKeyDown:e=>{if(e.key==='Enter')saveBudget(item.id);if(e.key==='Escape')setEditBudgetKey(null)},autoFocus:true}),
                         React.createElement('button',{onClick:()=>saveBudget(item.id),disabled:saving,title:'This month only',className:'text-purple-600 hover:text-purple-700 text-xs font-semibold px-1.5'},'month'),
                         React.createElement('button',{onClick:()=>saveStanding(item.id),disabled:saving,title:'This month and every month from now on',className:'text-purple-600 hover:text-purple-700 text-xs font-semibold px-1.5'},'standing'),
                         React.createElement('button',{onClick:()=>setEditBudgetKey(null),className:'text-slate-400 text-xs px-1'},'✕')
                       )
-                    :React.createElement('div',{className:'w-24 text-right text-sm rounded-lg px-2 py-1 '+(editMode?'cursor-pointer hover:bg-purple-50 hover:text-purple-700':''),title:editMode?'Click to edit budget':'',onClick:()=>{if(!editMode)return;setEditBudgetKey(item.id);setEditVal(budget)}},React.createElement('span',{className:'font-semibold'},gbp2(budget)))
-                  :React.createElement('div',{className:'w-24 text-right text-sm text-slate-500'},gbp2(budget)),
-                mid&&(isEditA
-                  ?React.createElement('div',{className:'flex items-center justify-end gap-1'},
+                    :React.createElement('div',{className:'text-right text-sm rounded-lg py-1 '+(editMode?'cursor-pointer hover:bg-purple-50 hover:text-purple-700':''),title:editMode?'Click to edit budget':'',onClick:()=>{if(!editMode)return;setEditBudgetKey(item.id);setEditVal(budget)}},React.createElement('span',{className:'font-semibold'},gbp2(budget)))
+                  :React.createElement('div',{className:'text-right text-sm text-slate-500'},gbp2(budget)),
+                mid&&!isEditB&&(isEditA
+                  ?React.createElement('div',{className:'col-span-2 flex items-center justify-end gap-1'},
                       React.createElement('input',{type:'number',step:'0.01',title:txs.length?'Manual amount added on top of the bank lines':'Manual amount',placeholder:txs.length?'+ manual':'amount',className:'w-20 border border-slate-300 rounded-lg px-2 py-1 text-sm text-right',value:editVal,onChange:e=>setEditVal(e.target.value),onKeyDown:e=>{if(e.key==='Enter')saveActual(item.id);if(e.key==='Escape')setEditActualKey(null)},autoFocus:true}),
                       React.createElement('button',{onClick:()=>saveActual(item.id),disabled:saving,className:'text-slate-700 font-bold text-sm px-1'},'✓'),
                       React.createElement('button',{onClick:()=>setEditActualKey(null),className:'text-slate-400 text-xs px-1'},'✕')
                     )
-                  :React.createElement('div',{className:'w-24 text-right text-sm flex items-center justify-end gap-1'},
+                  :React.createElement('div',{className:'text-right text-sm flex items-center justify-end gap-1'},
                       txs.length>0&&React.createElement('button',{onClick:()=>setOpenTx(showTx?null:item.id),title:txs.length+' bank line'+(txs.length===1?'':'s')+' — click to see them',className:'text-[10px] font-semibold px-1.5 py-0.5 rounded-full '+(showTx?'bg-navy-800 text-white':'bg-slate-100 text-slate-500 hover:bg-slate-200')},txs.length),
-                      React.createElement('span',{onClick:()=>{if(txs.length)setOpenTx(showTx?null:item.id);else if(editMode){setEditActualKey(item.id);setEditVal(manual||'');}},title:txs.length?'From bank lines'+(manual?' plus '+gbp2(manual)+' manual':''):(editMode?'Click to enter a cash amount':'Nothing from the bank yet'),className:((txs.length||editMode)?'cursor-pointer hover:bg-slate-100 ':'')+'rounded-lg px-2 py-1 '+(actual==null?'text-slate-300':(!isIncome&&actual>budget?'text-red-600 font-semibold':'text-slate-800 font-semibold'))},actual==null?'—':gbp2(actual))
+                      React.createElement('span',{onClick:()=>{if(txs.length)setOpenTx(showTx?null:item.id);else if(editMode){setEditActualKey(item.id);setEditVal(manual||'');}},title:txs.length?'From bank lines'+(manual?' plus '+gbp2(manual)+' manual':''):(editMode?'Click to enter a cash amount':'Nothing from the bank yet'),className:((txs.length||editMode)?'cursor-pointer hover:bg-slate-100 ':'')+'rounded-lg py-1 '+(actual==null?'text-slate-300':(!isIncome&&actual>budget?'text-red-600 font-semibold':'text-slate-800 font-semibold'))},actual==null?'—':gbp2(actual))
                     )),
-                mid&&React.createElement('div',{className:'w-20 text-right text-xs hidden sm:block '+(left==null?'text-slate-300':(left>=0?'text-emerald-600':'text-red-600'))},left==null?'':gbp(left)),
-                editMode&&!item.is_locked&&React.createElement('button',{onClick:()=>retireItem(item),className:'text-slate-300 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-opacity ml-1 text-xs',title:'Retire this line'},'retire')
+                mid&&!isEditA&&React.createElement('div',{className:'text-right text-xs hidden sm:block '+(left==null?'text-slate-300':(left>=0?'text-emerald-600':'text-red-600'))},left==null?'':gbp(left)),
+                React.createElement('div',{className:'text-right'},editMode&&!item.is_locked&&React.createElement('button',{onClick:()=>retireItem(item),className:'text-slate-300 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-opacity text-xs',title:'Retire this line'},'retire'))
               ),
               showTx&&React.createElement('div',{className:'bg-slate-50 border-t border-slate-100 px-5 py-2'},
                 ...txs.map(x=>React.createElement('div',{key:x.m.id,className:'flex items-center gap-3 text-xs text-slate-600 py-1'},
@@ -651,15 +651,15 @@ function Budget({d,session}){
             React.createElement('button',{onClick:()=>setAddingTo(cat.id),className:'text-xs font-semibold text-slate-600 hover:text-slate-700 bg-slate-50 hover:bg-slate-100 px-3 py-1.5 rounded-lg transition-colors'},`+ Add to ${cat.name}`)
           )),
           cat.name==='Income'&&mid&&React.createElement(React.Fragment,null,
-            ...adhocForMonth.map(entry=>React.createElement('div',{key:entry.id,className:'flex items-center px-5 py-2.5 gap-2 hover:bg-slate-50/80 group'},
-              React.createElement('div',{className:'flex-1 text-sm text-emerald-700 font-medium flex items-center gap-1.5'},
+            ...adhocForMonth.map(entry=>React.createElement('div',{key:entry.id,className:ROW+' px-5 py-2.5 hover:bg-slate-50/80 group'},
+              React.createElement('div',{className:'min-w-0 text-sm text-emerald-700 font-medium flex items-center gap-1.5'},
                 React.createElement('span',{className:'text-xs text-emerald-500 font-bold bg-emerald-50 px-1.5 py-0.5 rounded'},'+ extra'),
                 entry.description
               ),
-              React.createElement('div',{className:'w-24 text-right text-sm font-semibold text-emerald-600'},gbp2(entry.amount)),
-              React.createElement('div',{className:'w-24 text-right text-sm font-semibold text-emerald-600'},gbp2(entry.amount)),
-              React.createElement('div',{className:'w-20 hidden sm:block'}),
-              editMode&&React.createElement('button',{onClick:()=>deleteAdhoc(entry.id),className:'text-red-300 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-opacity ml-1 text-xs'},'✕')
+              React.createElement('div',{className:'text-right text-sm font-semibold text-emerald-600'},gbp2(entry.amount)),
+              React.createElement('div',{className:'text-right text-sm font-semibold text-emerald-600'},gbp2(entry.amount)),
+              React.createElement('div',{className:'hidden sm:block'}),
+              React.createElement('div',{className:'text-right'},editMode&&React.createElement('button',{onClick:()=>deleteAdhoc(entry.id),className:'text-red-300 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-opacity text-xs'},'✕'))
             )),
             editMode&&React.createElement('div',{className:'px-5 py-2.5'},
               showAddAdhoc
