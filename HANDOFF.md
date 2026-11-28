@@ -49,7 +49,7 @@ Expect `200`. Open it in the browser pane and you should see the Reay Family log
 | Login (Supabase Auth email/password) | Working. Demo mode button also present. |
 | Dashboard, Budget (enter actuals per month), History, Goals, Privacy page | Deployed; page renders with no console errors; module script parses cleanly. Not clicked through while logged in during the review (Claude has no password). |
 | AI Savings Suggestion panel (`/api/ai-savings`) | **Working live.** `ANTHROPIC_API_KEY` is set in Vercel (confirmed by a real round-trip). Uses `claude-haiku-4-5-20251001`. |
-| PWA: manifest, icons, service worker | Working. Service worker is cache-first for the app shell, so **every change to `index.html` needs a `CACHE_NAME` bump in `sw.js`** (now `reay-budget-v18`). |
+| PWA: manifest, icons, service worker | Working. Service worker is cache-first for the app shell, so **every change to `index.html` needs a `CACHE_NAME` bump in `sw.js`** (now `reay-budget-v19`). |
 | Database | 5 categories, 45 active budget lines, 4 goals, 2 months (**November 2026** `start_date 2026-10-23` = baseline; **December 2026** `start_date 2026-11-25` = first live month; the three empty test months and their 120 overrides were deleted on 28 Nov), **0 actuals entered**. Bank tables exist and are empty; `ob_transaction_mappings` gained `month_id` and a unique key on `transaction_id` by migration. |
 
 ### Built, awaiting first real run
@@ -58,6 +58,11 @@ Expect `200`. Open it in the browser pane and you should see the Reay Family log
 | Statement import (`/api/ob-import`, Banking tab) | Parser unit-tested on a Halifax-format sample (quoted fields, debit/credit columns, duplicate lines, bad rows, single-amount variant). Deployed 28 Nov 2026: live page serves the import card, the route answers 401 without a token. **Not yet exercised with a real export.** |
 | Categoriser (`api/_categorise.js`) | Shared by import and the parked API pull. `claude-opus-5-5`, low effort, server-side fallbacks, auto-confirm at ≥ 0.9. Falls back to null mappings (source `pending`) when Claude is unavailable so rows still appear for manual review. Untested live. |
 | Review flow (`/api/ob-confirm`) | Rewritten; the page now sends `mappingId` (it used to send `mapping_id`, which the route never read, so Confirm/Skip had never worked). Per-row budget-line picker added; "undo" on confirmed rows. Untested live. |
+
+### Built 28 Nov 2026 (second build), awaiting first real run
+| Area | Status |
+|---|---|
+| **Plan tab** (`/api/plan-generate`, `/api/plan-confirm`, `api/_plan.js`) | Debts table (balance, APR, minimum) editable in the tab. "Generate plan" sends Claude (`claude-opus-5-5`, effort high, structured JSON via `output_config.format`) the closed month's lines vs budget, the current month's income and lines, goals with priority grades, debts and the previous confirmed plan; it returns headline, last-month review with highlights, income to plan on, per-debt payments, per-goal allocations, budget changes for the month, watch list, left-after-plan. Every figure is editable; **Confirm** writes the budget overrides for the month, adds allocations to the goals, takes payments off debt balances, and locks the plan (one per month, `month_plans`). **One-offs** per month (`month_oneoffs`: description, amount, optional goal it is paid from, paid tick) feed the plan. **"How are we doing?"** (`/api/plan-checkin`) gives a mid-month read: status, variable money left, lines at risk, suggestions; not stored. The brief encodes the household's rules: goal urgency rises as its date nears, spare money is split between the card and cash savings rather than all on the card, Must goals keep funding. Previewed in demo mode; **not yet generated against real data.** |
 
 ### Not working / parked
 | Area | Status |
@@ -74,6 +79,7 @@ Expect `200`. Open it in the browser pane and you should see the Reay Family log
 | Vercel | team `team_t8LHg59LvFIQ8Tb4pAC3fJSe`, project `reay-family-budget` (prj_nicsl2NGkbCzohBpKX6pTjZHLCSk). The Vercel MCP can list deployments but is **forbidden from listing env vars**; `vercel env ls` from the CLI is logged into a different scope. Check env vars in the Vercel dashboard. |
 | Vercel env vars known set | `ANTHROPIC_API_KEY` (proven). `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` presumed set (`ob-status` returns a clean 401 rather than a crash). `ENABLEBANKING_*` and `CRON_SECRET` **not set**. |
 | Daily cron | `vercel.json` schedules `GET /api/ob-pull` at 06:00 UTC. Harmless until a bank connection exists. |
+| Tables added 28 Nov | `budget_debts`, `month_plans` (migration `budget_debts_and_month_plans`), `month_oneoffs` (migration `month_oneoffs`); all RLS `reay_family_only`. |
 | Project skills | `.claude/skills/supabase` and `.claude/skills/supabase-postgres-best-practices` load automatically. `.claude/launch.json` defines a `static` preview server (`npx http-server` on port 3000) for the browser pane. |
 
 ---
@@ -128,12 +134,11 @@ Each item has a "done when" so the next session can pick one and finish it.
 - [ ] **Clean the budget lines** with Jarryd (section 6). Done when: category totals are agreed, the plan is not in deficit, and `DESKTOP_CONTEXT.md` matches the DB.
 - [ ] **Add/edit/retire budget lines in the UI.** Needs: add line to a category, rename, change master amount, deactivate (`is_active = false`, keep history), reorder. Respect `is_locked`. Done when: Jarryd can load a Home-project debit-order table without Claude touching the DB.
 - [ ] **Descriptor → line rules** (`ob_descriptor_rules`: pattern → `item_id`, learned from confirmations). The categoriser consults rules before asking Claude; confirming a row offers "always map this payee here". Done when: a second month's import of the same direct debits needs no review.
-- [ ] **Closed-month review card** on the Dashboard: biggest variances and lines over budget for the month just finished, later generated by the AI monthly review. (A separate "month-start planner" was considered on 28 Nov 2026 and dropped: because months run payday to payday, the new month's salaries are already in the export by the 1st and the income sync makes the Dashboard show real income, so the monthly sit-down is import → confirm → look at the current month. Only the first month needed anything special, and the November baseline import covers it.)
+- [x] **Plan tab** built 28 Nov 2026 (see section 2). Follow-ups once it has run on real data: show the confirmed plan's headline on the Dashboard; let a confirmed plan be reopened safely (would need to reverse the applied goal/debt changes); "mark transfer done" per allocation if confirming before the money moves turns out to be the wrong moment.
 - [ ] Payday-month awareness in the import: show which budget month each pending row will land in, and warn when an export contains nothing after the cut-off.
 
 **P2 — later / optional**
 - [ ] Enable Banking, time-boxed to one afternoon, only if daily automatic updates are still wanted after a month of CSV imports. Steps in `OPEN_BANKING_SETUP.md`. Also protect `ob-pull` on-demand and `ob-auth-url` with the verified Supabase token if this route goes live.
-- [ ] Monthly review at month close: feed `budget_monthly_summary` + `budget_monthly_item_detail` for the closing month and the previous two to Claude; store the result (new table `month_reviews`) and show it on the Dashboard, dismissible. Spec is in `FEATURES.md`.
 - [ ] Test the AI savings panel across a tight / average / strong month and tune the prompt. Consider moving it from Haiku 4.5 to the current generation (`claude-haiku-5-5` or `claude-opus-5-5`).
 - [ ] Drop the leftover `public_all` RLS policies (section 7) once the logged-in app is confirmed never to query before the session is set.
 - [ ] Tailwind via CDN prints a "not for production" console warning. Fine for a private app.
@@ -171,9 +176,9 @@ Things in the data that look like mistakes or need a decision (raise with Jarryd
 ## 7. How to work in this repo
 
 **Layout**
-- `index.html` — the whole front end. One `<script type="module">` with React.createElement (no JSX). Components in order: `Spinner`, `Badge`, `KpiCard`, `Card`, `Login`, `Nav`, `Dashboard`, `Budget`, `History`, `AISavingsPanel`, `Goals`, `Privacy`, `Banking`, `App`. Data loads once in `App` (nine parallel Supabase selects) and is passed down as props; `refresh()` reloads everything. Lines are long and dense; search by function name.
+- `index.html` — the whole front end. One `<script type="module">` with React.createElement (no JSX). Components in order: `Spinner`, `Badge`, `KpiCard`, `Card`, `Login`, `Nav`, `Dashboard`, `Budget`, `History`, `AISavingsPanel`, `Goals`, `Privacy`, `Banking`, `Plan`, `App`. Data loads once in `App` (eleven parallel Supabase selects) and is passed down as props; `refresh()` reloads everything. Lines are long and dense; search by function name.
 - `api/_statement.js` — CSV parser. `api/_categorise.js` — Claude matcher. `api/_enablebanking.js` — shared helpers (Supabase client, token verification, actuals adjustment, month lookup, Enable Banking JWT). Underscore files are not routes.
-- `api/ob-import.js` — statement import. `api/ob-confirm.js` — review decisions. `api/ob-status.js`, `ob-pull.js`, `ob-auth-url.js`, `ob-callback.js`, `ob-disconnect.js`, `ob-institutions.js`, `ob-categorise.js` — the parked Enable Banking route and HTTP wrapper. `api/ai-savings.js` — Anthropic proxy for the Goals page.
+- `api/ob-import.js` — statement import. `api/ob-confirm.js` — review decisions. `api/_plan.js` + `api/plan-generate.js` + `api/plan-confirm.js` + `api/plan-checkin.js` — the monthly plan and the mid-month check-in. `api/ob-status.js`, `ob-pull.js`, `ob-auth-url.js`, `ob-callback.js`, `ob-disconnect.js`, `ob-institutions.js`, `ob-categorise.js` — the parked Enable Banking route and HTTP wrapper. `api/ai-savings.js` — Anthropic proxy for the Goals page.
 - `sw.js` — service worker. Bump `CACHE_NAME` whenever `index.html` changes.
 - `vercel.json` — SPA rewrite + cron. `manifest.json`, `icons/`, `icon.svg` — PWA.
 - `Budget - Cadet Meadow Project.xlsx` — the original Excel, kept for reference.
@@ -190,7 +195,7 @@ Things in the data that look like mistakes or need a decision (raise with Jarryd
 
 - **The budget month runs payday to payday.** Charlie is paid on the 25th; Jarryd gets his payslip on the 27th/28th and is paid on the last day of the month. The month called "December" therefore runs from the 25 Nov payday to 24 Dec, and most of the month's direct debits go out in its first week. When the 25th falls on a weekend the month starts on the Friday before (assumed: banks pay early; confirm on the first weekend payday).
 - **Salaries are not typed in.** Both land in the first week of the budget month (25th and month-end) and arrive through the statement import as credits, where they match the `Charlie` and `Jarryd` income lines. The payslip is only for checking the amount. Bonuses and other one-offs go in as ad-hoc income.
-- **The monthly sit-down is on or just after the 1st**, once Jarryd's pay has landed: export a Halifax CSV from the previous cut-off to today, import it, confirm the pending matches, glance at the closed month, and set the goal allocations for the month in progress. Weekly imports in between keep the picture current.
+- **The monthly sit-down is on or just after the 1st**, once Jarryd's pay has landed: export a Halifax CSV from the previous cut-off to today, import it, confirm the pending matches, add the month's one-offs in the Plan tab, press Generate, edit, confirm. Weekly imports in between keep the picture current; "How are we doing?" on the Plan tab gives a read at any point.
 - **Salary varies:** once a credit is confirmed against an Income line, `syncIncomeBudget()` sets that month's budget for the line to the actual total, so the month's plan uses real pay. It never lowers the figure to zero.
 - **First import:** the Banking tab lists the date range to export for every month that still needs data and defaults the cut-off to the first of them (23 Oct 2026 the first time, covering November 2026 as a baseline month plus December so far).
 

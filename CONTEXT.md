@@ -168,6 +168,23 @@ Both views use `COALESCE(month_budgets.budget_amount, budget_items.budget_amount
 - `ob_transactions` — bank transactions from either source: `provider_transaction_id` (unique with `user_id`; CSV imports use `csv:` + a hash of account, date, amount, description and balance so re-imports dedupe), `account_id`, `transaction_date`, `description`, `amount` (debits negative), `currency`, `transaction_type` (Halifax code such as DD, DEB, SO, BGC).
 - `ob_transaction_mappings` — one per transaction (unique on `transaction_id`): `item_id`, `month_id` (payday-to-payday month the transaction date falls in), `confidence`, `source` (`ai`, or `pending` when Claude was unavailable), `confirmed`, `ignored`. Confirmed, non-ignored mappings are what feed `month_actuals`; `ob-confirm` moves amounts between lines idempotently.
 
+#### `budget_debts` (added 28 Nov 2026)
+| Column | Type | Notes |
+|---|---|---|
+| id | bigserial PK | |
+| name | text | e.g. "Halifax credit card" |
+| balance | numeric(10,2) | Current balance owed |
+| apr | numeric(5,2) | Annual interest rate, percent (nullable) |
+| min_payment | numeric(10,2) | Contractual minimum per month (nullable) |
+| is_active | bool | Removed debts are set inactive, not deleted |
+| sort_order | int | |
+
+#### `month_plans` (added 28 Nov 2026)
+One AI-generated, user-edited plan per budget month. `month_id` unique FK → `budget_months`; `status` draft / confirmed; `input` jsonb (snapshot the plan was generated from); `plan` jsonb (headline, last_month, income, debt[], goals[], budget_changes[], watch_list[], left_after_plan, notes); `generated_at`, `confirmed_at`, `model`. Confirming applies the plan: `month_budgets` overrides, `budget_goals.current_amount` increases, `budget_debts.balance` decreases.
+
+#### `month_oneoffs` (added 28 Nov 2026)
+Known irregular costs for a budget month: `month_id` FK, `description`, `amount`, `goal_id` (nullable: set when the cost is paid from that goal's savings rather than from the month's income), `paid`. Entered in the Plan tab; included in the plan and check-in inputs. Not applied to actuals or goal balances automatically.
+
 #### `budget_goals`
 Savings goals.
 | Column | Type | Notes |

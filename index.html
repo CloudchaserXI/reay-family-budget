@@ -145,7 +145,7 @@ function Login(){
 // ── Nav ───────────────────────────────────────────────────────────────────────
 function Nav({page,setPage,session}){
   const[open,setOpen]=useState(false);
-  const links=[{id:'dashboard',label:'Dashboard',e:'📊'},{id:'budget',label:'Budget',e:'💰'},{id:'history',label:'History',e:'📅'},{id:'goals',label:'Goals',e:'🎯'},{id:'banking',label:'Banking',e:'🏦'}];
+  const links=[{id:'dashboard',label:'Dashboard',e:'📊'},{id:'budget',label:'Budget',e:'💰'},{id:'history',label:'History',e:'📅'},{id:'goals',label:'Goals',e:'🎯'},{id:'banking',label:'Banking',e:'🏦'},{id:'plan',label:'Plan',e:'🧭'}];
   const go=id=>{setPage(id);setOpen(false)};
   const initials=(session?.user?.email||'?').slice(0,1).toUpperCase();
   const handleSignOut=async()=>{
@@ -1085,6 +1085,162 @@ function Banking({d,session}){
     )
   );
 }
+function Plan({d,session}){
+  const{items,categories,months,monthBudgets,goals,debts,plans,oneoffs,selectedMonth,setSelectedMonth,refresh}=d;
+  const[generating,setGenerating]=useState(false);const[confirming,setConfirming]=useState(false);const[error,setError]=useState('');const[notice,setNotice]=useState('');
+  const[draft,setDraft]=useState(null);const[draftKey,setDraftKey]=useState('');
+  const[debtForm,setDebtForm]=useState(null);const[savingDebt,setSavingDebt]=useState(false);
+  const[oneoffForm,setOneoffForm]=useState(null);const[savingOneoff,setSavingOneoff]=useState(false);
+  const[checking,setChecking]=useState(false);const[checkin,setCheckin]=useState(null);
+  const planRow=selectedMonth?plans.find(p=>p.month_id===selectedMonth.id):null;
+  const confirmed=planRow?.status==='confirmed';
+  const isDemo=session?.access_token==='demo-token';
+  // Load the stored plan into an editable copy whenever a different plan (or a regenerated one) arrives.
+  useEffect(()=>{const key=planRow?planRow.id+':'+(planRow.generated_at||'')+':'+planRow.status:'';if(key!==draftKey){setDraft(planRow?.plan?JSON.parse(JSON.stringify(planRow.plan)):null);setDraftKey(key);}},[planRow?.id,planRow?.generated_at,planRow?.status]);
+  const authHeaders={Authorization:'Bearer '+(session?.access_token||''),'Content-Type':'application/json'};
+  useEffect(()=>{setCheckin(null);},[selectedMonth?.id]);
+  const generate=async()=>{
+    if(!selectedMonth)return;if(isDemo){setError('Plans need a real sign-in: the demo account has no data to plan with.');return;}
+    setGenerating(true);setError('');setNotice('');
+    try{const res=await fetch('/api/plan-generate',{method:'POST',headers:authHeaders,body:JSON.stringify({monthId:selectedMonth.id})});const data=await res.json();if(!res.ok)throw new Error(data.error||('Failed: '+res.status));await refresh();setNotice('Plan generated. Edit any figure, then confirm.');}
+    catch(err){setError(err.message);}finally{setGenerating(false);}
+  };
+  const confirmPlan=async()=>{
+    if(!draft||!selectedMonth)return;if(!confirm('Confirm this plan? Budget changes apply to '+selectedMonth.month_label+', goal allocations are added to the goals and debt payments come off the balances.'))return;
+    setConfirming(true);setError('');setNotice('');
+    try{const res=await fetch('/api/plan-confirm',{method:'POST',headers:authHeaders,body:JSON.stringify({monthId:selectedMonth.id,plan:draft})});const data=await res.json();if(!res.ok)throw new Error(data.error||('Failed: '+res.status));await refresh();setNotice('Plan confirmed: '+data.applied.budget_changes+' budget change'+(data.applied.budget_changes===1?'':'s')+', '+data.applied.goals+' goal allocation'+(data.applied.goals===1?'':'s')+', '+data.applied.debts+' debt payment'+(data.applied.debts===1?'':'s')+' applied.');}
+    catch(err){setError(err.message);}finally{setConfirming(false);}
+  };
+  const setNum=(path,i,key,val)=>{const next=JSON.parse(JSON.stringify(draft));next[path][i][key]=val===''?'':parseFloat(val);setDraft(next);};
+  const dropChange=i=>{const next=JSON.parse(JSON.stringify(draft));next.budget_changes.splice(i,1);setDraft(next);};
+  const saveDebt=async()=>{
+    if(!debtForm?.name?.trim())return;setSavingDebt(true);
+    const row={name:debtForm.name.trim(),balance:parseFloat(debtForm.balance)||0,apr:debtForm.apr===''?null:parseFloat(debtForm.apr),min_payment:debtForm.min===''?null:parseFloat(debtForm.min),updated_at:new Date().toISOString()};
+    if(debtForm.id)await sb.from('budget_debts').update(row).eq('id',debtForm.id);else await sb.from('budget_debts').insert({...row,sort_order:debts.length+1});
+    await refresh();setSavingDebt(false);setDebtForm(null);
+  };
+  const monthOneoffs=selectedMonth?oneoffs.filter(o=>o.month_id===selectedMonth.id):[];
+  const saveOneoff=async()=>{
+    if(!oneoffForm?.description?.trim()||!selectedMonth)return;setSavingOneoff(true);
+    await sb.from('month_oneoffs').insert({month_id:selectedMonth.id,description:oneoffForm.description.trim(),amount:parseFloat(oneoffForm.amount)||0,goal_id:oneoffForm.goal_id?parseInt(oneoffForm.goal_id,10):null});
+    await refresh();setSavingOneoff(false);setOneoffForm(null);
+  };
+  const togglePaid=async o=>{await sb.from('month_oneoffs').update({paid:!o.paid}).eq('id',o.id);await refresh();};
+  const removeOneoff=async id=>{await sb.from('month_oneoffs').delete().eq('id',id);await refresh();};
+  const checkIn=async()=>{
+    if(!selectedMonth)return;if(isDemo){setError('The check-in needs a real sign-in.');return;}
+    setChecking(true);setError('');
+    try{const res=await fetch('/api/plan-checkin',{method:'POST',headers:authHeaders,body:JSON.stringify({monthId:selectedMonth.id})});const data=await res.json();if(!res.ok)throw new Error(data.error||('Failed: '+res.status));setCheckin(data);}
+    catch(err){setError(err.message);}finally{setChecking(false);}
+  };
+  const removeDebt=async id=>{if(!confirm('Remove this debt from the plan? (It is marked inactive, not deleted.)'))return;await sb.from('budget_debts').update({is_active:false}).eq('id',id);await refresh();};
+  const mid=selectedMonth?.id;
+  const effBudget=item=>{const ov=monthBudgets.find(mb=>mb.month_id===mid&&mb.item_id===item.id);return parseFloat(ov?ov.budget_amount:item.budget_amount)||0;};
+  const goalsFundingBudget=items.filter(i=>i.name==='Goals Funding').reduce((s,i)=>s+effBudget(i),0);
+  const ccBudget=items.filter(i=>/credit card/i.test(i.name)).reduce((s,i)=>s+effBudget(i),0);
+  const sumKey=(arr,k)=>(arr||[]).reduce((s,x)=>s+(parseFloat(x[k])||0),0);
+  const numInput=(value,onChange,disabled)=>React.createElement('input',{type:'number',step:'1',min:'0',value:value===''?'':(value??''),onChange:e=>onChange(e.target.value),disabled,className:'w-28 border border-slate-300 rounded-lg px-2 py-1 text-sm text-right text-slate-800 disabled:bg-slate-50 disabled:text-slate-500'});
+  const section=(title,children,extra)=>React.createElement('div',{className:'bg-white border border-slate-200 rounded-lg p-5'},React.createElement('div',{className:'flex items-baseline justify-between mb-3'},React.createElement('h3',{className:'text-lg font-bold text-slate-800'},title),extra||null),children);
+  const activeDebts=debts.filter(x=>x.is_active!==false);
+  return React.createElement('div',{className:'fade-in space-y-6'},
+    React.createElement('div',{className:'flex flex-wrap items-center justify-between gap-3'},
+      React.createElement('div',null,React.createElement('h2',{className:'text-xl font-bold text-slate-800'},'🧭 Plan'),React.createElement('p',{className:'text-slate-400 text-sm mt-0.5'},'Review last month, then decide this month\'s debt payments, goal allocations and budget tweaks')),
+      React.createElement('div',{className:'flex items-center gap-2'},
+        React.createElement('select',{value:selectedMonth?.id||'',onChange:e=>setSelectedMonth(months.find(m=>m.id===parseInt(e.target.value,10))||null),className:'border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-700 bg-white'},...months.map(m=>React.createElement('option',{key:m.id,value:m.id},m.month_label))),
+        React.createElement('button',{onClick:checkIn,disabled:checking||!selectedMonth,className:'bg-white hover:bg-slate-50 disabled:opacity-50 text-navy-800 border border-navy-200 px-4 py-2 rounded-lg font-medium text-sm transition-colors'},checking?'Checking…':'How are we doing?'),
+        React.createElement('button',{onClick:generate,disabled:generating||confirmed||!selectedMonth,className:'bg-navy-800 hover:bg-navy-900 disabled:opacity-50 text-white px-5 py-2 rounded-lg font-medium text-sm transition-colors'},generating?'Thinking…':planRow?'Regenerate plan':'Generate plan')
+      )
+    ),
+    error&&React.createElement('div',{className:'bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-lg text-sm flex justify-between items-start'},React.createElement('span',null,error),React.createElement('button',{onClick:()=>setError(''),className:'text-red-400 hover:text-red-600 ml-3'},'✕')),
+    notice&&React.createElement('div',{className:'bg-emerald-50 border border-emerald-200 text-emerald-800 px-4 py-3 rounded-lg text-sm'},notice),
+    generating&&React.createElement('div',{className:'bg-blue-50 border border-blue-200 text-blue-800 px-4 py-3 rounded-lg text-sm flex items-center gap-3'},React.createElement(Spinner,{sm:true}),'Claude is reading the month and drafting the plan. This takes up to a minute.'),
+    checkin&&React.createElement('div',{className:`border rounded-lg p-5 ${checkin.status==='on_track'?'bg-emerald-50 border-emerald-200':checkin.status==='watch'?'bg-amber-50 border-amber-200':'bg-red-50 border-red-200'}`},
+      React.createElement('div',{className:'flex items-start justify-between gap-3'},
+        React.createElement('div',null,React.createElement('p',{className:'text-xs font-semibold uppercase tracking-wide text-slate-500'},'Day '+checkin.days_elapsed+(checkin.days_total?' of '+checkin.days_total:'')+' · '+(checkin.status==='on_track'?'On track':checkin.status==='watch'?'Watch':'Off track')),React.createElement('p',{className:'text-lg font-semibold text-slate-800 mt-1'},checkin.headline)),
+        React.createElement('button',{onClick:()=>setCheckin(null),className:'text-slate-400 hover:text-slate-600'},'✕')
+      ),
+      React.createElement('p',{className:'text-sm text-slate-700 mt-2'},'Variable spending left for the rest of the month: ',React.createElement('span',{className:'font-semibold'},gbp(checkin.left_to_spend))),
+      (checkin.lines_at_risk||[]).length>0&&React.createElement('table',{className:'w-full text-sm mt-3'},React.createElement('tbody',null,...checkin.lines_at_risk.map((h,i)=>React.createElement('tr',{key:i,className:'border-t border-slate-200/60 align-top'},React.createElement('td',{className:'py-1.5 text-slate-800 font-medium'},h.line),React.createElement('td',{className:'py-1.5 text-right text-slate-600 whitespace-nowrap'},gbp(h.actual)+' of '+gbp(h.budget)),React.createElement('td',{className:'py-1.5 pl-4 text-slate-600'},h.note))))),
+      (checkin.suggestions||[]).length>0&&React.createElement('ul',{className:'list-disc pl-5 text-sm text-slate-700 mt-3 space-y-1'},...checkin.suggestions.map((s,i)=>React.createElement('li',{key:i},s)))
+    ),
+    section('💳 Debts',React.createElement('div',null,
+      activeDebts.length===0&&!debtForm&&React.createElement('p',{className:'text-sm text-slate-500 mb-3'},'No debts recorded. Add the credit card balance so the plan can weigh repayments against the savings goals.'),
+      activeDebts.length>0&&React.createElement('table',{className:'w-full text-sm mb-3'},
+        React.createElement('thead',null,React.createElement('tr',{className:'text-left text-slate-500 border-b border-slate-200'},React.createElement('th',{className:'py-2 font-medium'},'Debt'),React.createElement('th',{className:'py-2 font-medium text-right'},'Balance'),React.createElement('th',{className:'py-2 font-medium text-right'},'APR'),React.createElement('th',{className:'py-2 font-medium text-right'},'Minimum'),React.createElement('th',null))),
+        React.createElement('tbody',null,...activeDebts.map(x=>React.createElement('tr',{key:x.id,className:'border-b border-slate-100'},
+          React.createElement('td',{className:'py-2 text-slate-800'},x.name),
+          React.createElement('td',{className:'py-2 text-right font-medium text-slate-800'},gbp2(x.balance)),
+          React.createElement('td',{className:'py-2 text-right text-slate-600'},x.apr===null||x.apr===undefined?'—':parseFloat(x.apr).toFixed(1)+'%'),
+          React.createElement('td',{className:'py-2 text-right text-slate-600'},x.min_payment===null||x.min_payment===undefined?'—':gbp2(x.min_payment)),
+          React.createElement('td',{className:'py-2 text-right whitespace-nowrap'},React.createElement('button',{onClick:()=>setDebtForm({id:x.id,name:x.name,balance:x.balance,apr:x.apr??'',min:x.min_payment??''}),className:'text-xs text-navy-800 hover:underline mr-3'},'Edit'),React.createElement('button',{onClick:()=>removeDebt(x.id),className:'text-xs text-slate-400 hover:text-red-600'},'Remove'))
+        )))
+      ),
+      debtForm?React.createElement('div',{className:'grid grid-cols-2 sm:grid-cols-5 gap-2 items-end bg-slate-50 border border-slate-200 rounded-lg p-3'},
+        React.createElement('div',{className:'col-span-2 sm:col-span-1'},React.createElement('label',{className:'block text-xs text-slate-500 mb-1'},'Name'),React.createElement('input',{value:debtForm.name,onChange:e=>setDebtForm({...debtForm,name:e.target.value}),placeholder:'Halifax credit card',className:'w-full border border-slate-300 rounded-lg px-2 py-1.5 text-sm'})),
+        React.createElement('div',null,React.createElement('label',{className:'block text-xs text-slate-500 mb-1'},'Balance £'),React.createElement('input',{type:'number',step:'0.01',value:debtForm.balance,onChange:e=>setDebtForm({...debtForm,balance:e.target.value}),className:'w-full border border-slate-300 rounded-lg px-2 py-1.5 text-sm'})),
+        React.createElement('div',null,React.createElement('label',{className:'block text-xs text-slate-500 mb-1'},'APR %'),React.createElement('input',{type:'number',step:'0.1',value:debtForm.apr,onChange:e=>setDebtForm({...debtForm,apr:e.target.value}),className:'w-full border border-slate-300 rounded-lg px-2 py-1.5 text-sm'})),
+        React.createElement('div',null,React.createElement('label',{className:'block text-xs text-slate-500 mb-1'},'Minimum £'),React.createElement('input',{type:'number',step:'0.01',value:debtForm.min,onChange:e=>setDebtForm({...debtForm,min:e.target.value}),className:'w-full border border-slate-300 rounded-lg px-2 py-1.5 text-sm'})),
+        React.createElement('div',{className:'flex gap-2 col-span-2 sm:col-span-5 sm:justify-end'},React.createElement('button',{onClick:()=>setDebtForm(null),className:'text-sm text-slate-500 px-3 py-1.5'},'Cancel'),React.createElement('button',{onClick:saveDebt,disabled:savingDebt,className:'bg-navy-800 text-white text-sm px-4 py-1.5 rounded-lg disabled:opacity-50'},savingDebt?'Saving…':'Save'))
+      ):React.createElement('button',{onClick:()=>setDebtForm({name:'',balance:'',apr:'',min:''}),className:'text-sm font-medium text-navy-800 hover:underline'},'+ Add a debt')
+    )),
+    section('📌 One-offs in '+(selectedMonth?.month_label||'this month'),React.createElement('div',null,
+      monthOneoffs.length===0&&!oneoffForm&&React.createElement('p',{className:'text-sm text-slate-500 mb-3'},'Nothing irregular expected. Add known costs that are not part of the standing budget: a car service, a holiday balance, a birthday. Link one to a goal when it is paid from that goal\'s savings.'),
+      monthOneoffs.length>0&&React.createElement('div',{className:'divide-y divide-slate-100 mb-3'},...monthOneoffs.map(o=>{const g=o.goal_id?goals.find(x=>x.id===o.goal_id):null;return React.createElement('div',{key:o.id,className:'py-2 flex items-center gap-3'},
+        React.createElement('input',{type:'checkbox',checked:!!o.paid,onChange:()=>togglePaid(o),title:'Paid',className:'h-4 w-4'}),
+        React.createElement('div',{className:'flex-1'},React.createElement('p',{className:`text-sm ${o.paid?'line-through text-slate-400':'text-slate-800'}`},o.description),React.createElement('p',{className:'text-xs text-slate-500'},g?'Paid from '+(g.emoji?g.emoji+' ':'')+g.name:'From this month\'s income')),
+        React.createElement('span',{className:'text-sm font-medium text-slate-800'},gbp2(o.amount)),
+        React.createElement('button',{onClick:()=>removeOneoff(o.id),className:'text-xs text-slate-400 hover:text-red-600'},'remove'));})),
+      monthOneoffs.length>0&&React.createElement('p',{className:'text-xs text-slate-400 mb-3'},'From income: '+gbp(monthOneoffs.filter(o=>!o.goal_id).reduce((s,o)=>s+(parseFloat(o.amount)||0),0))+' · from goals: '+gbp(monthOneoffs.filter(o=>o.goal_id).reduce((s,o)=>s+(parseFloat(o.amount)||0),0))),
+      oneoffForm?React.createElement('div',{className:'grid grid-cols-2 sm:grid-cols-4 gap-2 items-end bg-slate-50 border border-slate-200 rounded-lg p-3'},
+        React.createElement('div',{className:'col-span-2 sm:col-span-1'},React.createElement('label',{className:'block text-xs text-slate-500 mb-1'},'What'),React.createElement('input',{value:oneoffForm.description,onChange:e=>setOneoffForm({...oneoffForm,description:e.target.value}),placeholder:'Car service',className:'w-full border border-slate-300 rounded-lg px-2 py-1.5 text-sm'})),
+        React.createElement('div',null,React.createElement('label',{className:'block text-xs text-slate-500 mb-1'},'Amount £'),React.createElement('input',{type:'number',step:'0.01',value:oneoffForm.amount,onChange:e=>setOneoffForm({...oneoffForm,amount:e.target.value}),className:'w-full border border-slate-300 rounded-lg px-2 py-1.5 text-sm'})),
+        React.createElement('div',null,React.createElement('label',{className:'block text-xs text-slate-500 mb-1'},'Paid from'),React.createElement('select',{value:oneoffForm.goal_id,onChange:e=>setOneoffForm({...oneoffForm,goal_id:e.target.value}),className:'w-full border border-slate-300 rounded-lg px-2 py-1.5 text-sm bg-white'},React.createElement('option',{value:''},'This month\'s income'),...goals.filter(g=>g.is_active!==false).map(g=>React.createElement('option',{key:g.id,value:g.id},(g.emoji?g.emoji+' ':'')+g.name+' savings')))),
+        React.createElement('div',{className:'flex gap-2 col-span-2 sm:col-span-4 sm:justify-end'},React.createElement('button',{onClick:()=>setOneoffForm(null),className:'text-sm text-slate-500 px-3 py-1.5'},'Cancel'),React.createElement('button',{onClick:saveOneoff,disabled:savingOneoff,className:'bg-navy-800 text-white text-sm px-4 py-1.5 rounded-lg disabled:opacity-50'},savingOneoff?'Saving…':'Add'))
+      ):React.createElement('button',{onClick:()=>setOneoffForm({description:'',amount:'',goal_id:''}),className:'text-sm font-medium text-navy-800 hover:underline'},'+ Add a one-off')
+    )),
+    !draft&&!generating&&React.createElement('div',{className:'bg-slate-50 border border-slate-200 rounded-lg p-6 text-sm text-slate-600 space-y-2'},
+      React.createElement('p',{className:'font-medium text-slate-700'},'No plan yet for '+(selectedMonth?.month_label||'this month')+'.'),
+      React.createElement('p',null,'Import the month\'s statement first so the salaries and the first week of direct debits are in, then press Generate. Claude reads last month\'s actuals against budget, this month\'s income, the goals with their priorities and the debts above, and drafts: a review of last month, how much to pay off debt, what to put towards each goal, and any budget lines to change this month. You edit the figures and confirm.')
+    ),
+    draft&&React.createElement('div',{className:'space-y-6'},
+      React.createElement('div',{className:`border rounded-lg p-5 ${confirmed?'bg-emerald-50 border-emerald-200':'bg-navy-50 border-navy-200'}`},
+        React.createElement('div',{className:'flex items-center justify-between gap-3 mb-2'},React.createElement('span',{className:`text-xs font-semibold uppercase tracking-wide ${confirmed?'text-emerald-700':'text-navy-700'}`},confirmed?'Confirmed '+new Date(planRow.confirmed_at).toLocaleDateString('en-GB'):'Draft · generated '+new Date(planRow.generated_at).toLocaleString('en-GB',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})),planRow.model&&React.createElement('span',{className:'text-xs text-slate-400'},planRow.model)),
+        React.createElement('p',{className:'text-lg font-semibold text-slate-800'},draft.headline)
+      ),
+      section('📅 Last month',React.createElement('div',null,
+        React.createElement('p',{className:'text-sm text-slate-700 mb-3'},draft.last_month?.summary),
+        (draft.last_month?.highlights||[]).length>0&&React.createElement('table',{className:'w-full text-sm'},
+          React.createElement('thead',null,React.createElement('tr',{className:'text-left text-slate-500 border-b border-slate-200'},React.createElement('th',{className:'py-2 font-medium'},'Line'),React.createElement('th',{className:'py-2 font-medium text-right'},'Budget'),React.createElement('th',{className:'py-2 font-medium text-right'},'Actual'),React.createElement('th',{className:'py-2 font-medium pl-4'},'Note'))),
+          React.createElement('tbody',null,...draft.last_month.highlights.map((h,i)=>React.createElement('tr',{key:i,className:'border-b border-slate-100 align-top'},React.createElement('td',{className:'py-2 text-slate-800'},h.line),React.createElement('td',{className:'py-2 text-right text-slate-600'},gbp(h.budget)),React.createElement('td',{className:`py-2 text-right font-medium ${h.actual>h.budget?'text-red-600':'text-slate-800'}`},gbp(h.actual)),React.createElement('td',{className:'py-2 pl-4 text-slate-600'},h.note))))
+        )
+      )),
+      section('💷 Income to plan on',React.createElement('div',{className:'flex flex-wrap items-center gap-4'},numInput(draft.income?.expected,v=>{const n=JSON.parse(JSON.stringify(draft));n.income.expected=v===''?'':parseFloat(v);setDraft(n);},confirmed),React.createElement('p',{className:'text-sm text-slate-600 flex-1'},draft.income?.note))),
+      section('💳 Debt payments',React.createElement('div',null,
+        (draft.debt||[]).length===0?React.createElement('p',{className:'text-sm text-slate-500'},'No debts recorded.'):
+        React.createElement('div',{className:'divide-y divide-slate-100'},...draft.debt.map((x,i)=>React.createElement('div',{key:i,className:'py-3 flex flex-wrap items-center gap-3'},React.createElement('div',{className:'flex-1 min-w-[12rem]'},React.createElement('p',{className:'font-medium text-slate-800'},x.name),React.createElement('p',{className:'text-xs text-slate-500'},x.rationale)),numInput(x.pay,v=>setNum('debt',i,'pay',v),confirmed)))),
+        React.createElement('p',{className:'text-xs text-slate-400 mt-2'},'Total '+gbp(sumKey(draft.debt,'pay'))+(ccBudget?' · Credit Card Payments budget this month '+gbp(ccBudget):''))
+      ),React.createElement('span',{className:'text-sm font-semibold text-slate-700'},gbp(sumKey(draft.debt,'pay')))),
+      section('🎯 Goal allocations',React.createElement('div',null,
+        (draft.goals||[]).length===0?React.createElement('p',{className:'text-sm text-slate-500'},'No active goals.'):
+        React.createElement('div',{className:'divide-y divide-slate-100'},...draft.goals.map((g,i)=>{const goal=goals.find(x=>x.id===g.goal_id);return React.createElement('div',{key:i,className:'py-3 flex flex-wrap items-center gap-3'},React.createElement('div',{className:'flex-1 min-w-[12rem]'},React.createElement('p',{className:'font-medium text-slate-800'},(goal?.emoji?goal.emoji+' ':'')+g.name+(goal?' · '+gbp(goal.current_amount)+' of '+gbp(goal.target_amount):'')),React.createElement('p',{className:'text-xs text-slate-500'},g.rationale)),numInput(g.allocate,v=>setNum('goals',i,'allocate',v),confirmed));})),
+        React.createElement('p',{className:`text-xs mt-2 ${sumKey(draft.goals,'allocate')>goalsFundingBudget+0.5?'text-amber-600':'text-slate-400'}`},'Total '+gbp(sumKey(draft.goals,'allocate'))+' · Goals Funding budget this month '+gbp(goalsFundingBudget))
+      ),React.createElement('span',{className:'text-sm font-semibold text-slate-700'},gbp(sumKey(draft.goals,'allocate')))),
+      section('✏️ Budget changes for '+(selectedMonth?.month_label||'this month'),React.createElement('div',null,
+        (draft.budget_changes||[]).length===0?React.createElement('p',{className:'text-sm text-slate-500'},'No changes proposed; the standing budget applies.'):
+        React.createElement('div',{className:'divide-y divide-slate-100'},...draft.budget_changes.map((c,i)=>React.createElement('div',{key:i,className:'py-3 flex flex-wrap items-center gap-3'},React.createElement('div',{className:'flex-1 min-w-[12rem]'},React.createElement('p',{className:'font-medium text-slate-800'},c.name+' · currently '+gbp(c.current)),React.createElement('p',{className:'text-xs text-slate-500'},c.reason)),numInput(c.proposed,v=>setNum('budget_changes',i,'proposed',v),confirmed),!confirmed&&React.createElement('button',{onClick:()=>dropChange(i),className:'text-xs text-slate-400 hover:text-red-600'},'drop'))))
+      )),
+      ((draft.watch_list||[]).length>0||draft.notes)&&section('👀 Watch list',React.createElement('div',null,
+        (draft.watch_list||[]).length>0&&React.createElement('ul',{className:'list-disc pl-5 text-sm text-slate-700 space-y-1'},...draft.watch_list.map((w,i)=>React.createElement('li',{key:i},w))),
+        draft.notes&&React.createElement('p',{className:'text-sm text-slate-600 mt-3'},draft.notes)
+      )),
+      React.createElement('div',{className:'bg-white border border-slate-200 rounded-lg p-5 flex flex-wrap items-center justify-between gap-3'},
+        React.createElement('div',null,React.createElement('p',{className:'text-xs text-slate-500'},'Left after plan (Claude\'s estimate)'),React.createElement('p',{className:`text-xl font-bold ${draft.left_after_plan<0?'text-red-600':'text-emerald-700'}`},gbp(draft.left_after_plan))),
+        confirmed?React.createElement('p',{className:'text-sm text-emerald-700 font-medium'},'✓ Plan confirmed and applied'):
+        React.createElement('div',{className:'flex items-center gap-3'},React.createElement('p',{className:'text-xs text-slate-400 max-w-xs'},'Confirming applies the budget changes to this month, adds the allocations to the goals and takes the payments off the debt balances.'),React.createElement('button',{onClick:confirmPlan,disabled:confirming,className:'bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-5 py-2.5 rounded-lg font-medium text-sm'},confirming?'Applying…':'Confirm plan'))
+      )
+    )
+  );
+}
 function App(){
   const[page,setPage]=useState('dashboard');
   const[authLoading,setAuthLoading]=useState(true);
@@ -1100,6 +1256,9 @@ function App(){
   const[selectedMonth,setSelectedMonth]=useState(null);
   const[obTransactions,setObTransactions]=useState([]);
   const[obMappings,setObMappings]=useState([]);
+  const[debts,setDebts]=useState([]);
+  const[plans,setPlans]=useState([]);
+  const[oneoffs,setOneoffs]=useState([]);
 
   useEffect(()=>{
     const demoMode=localStorage.getItem('demo_session')==='true';
@@ -1153,7 +1312,7 @@ function App(){
       {id:4,name:'Home Improvement',emoji:'🏠',current_amount:2000,target_amount:8000,priority:3,sort_order:4,target_date:'2027-12-31'},
     ];
     const demoAdhoc=[];
-    return{categories:demoCategories,items:demoItems,months:demoMonths,actuals:demoActuals,monthBudgets:demoMonthBudgets,goals:demoGoals,adhocList:demoAdhoc,obTransactions:[],obMappings:[]};
+    return{categories:demoCategories,items:demoItems,months:demoMonths,actuals:demoActuals,monthBudgets:demoMonthBudgets,goals:demoGoals,adhocList:demoAdhoc,obTransactions:[],obMappings:[],debts:[{id:1,name:'Credit card',balance:2400,apr:22.9,min_payment:60,is_active:true}],plans:[],oneoffs:[]};
   };
 
   const refresh=useCallback(async()=>{
@@ -1162,9 +1321,9 @@ function App(){
       const demo=generateDemoData();
       setCategories(demo.categories);setItems(demo.items);setMonths(demo.months);
       setActuals(demo.actuals);setMonthBudgets(demo.monthBudgets);setGoals(demo.goals);setAdhocList(demo.adhocList);
-      setObTransactions(demo.obTransactions);setObMappings(demo.obMappings);
+      setObTransactions(demo.obTransactions);setObMappings(demo.obMappings);setDebts(demo.debts);setPlans(demo.plans);setOneoffs(demo.oneoffs);
     }else{
-      const[c,i,m,a,mb,g,ai,ot,om]=await Promise.all([
+      const[c,i,m,a,mb,g,ai,ot,om,db,pl,oo]=await Promise.all([
         sb.from('budget_categories').select('*').order('sort_order'),
         sb.from('budget_items').select('*').order('sort_order'),
         sb.from('budget_months').select('*').order('month_date'),
@@ -1174,10 +1333,13 @@ function App(){
         sb.from('month_adhoc_income').select('*').order('created_at'),
         sb.from('ob_transactions').select('*').order('transaction_date',{ascending:false}),
         sb.from('ob_transaction_mappings').select('*'),
+        sb.from('budget_debts').select('*').order('sort_order'),
+        sb.from('month_plans').select('*'),
+        sb.from('month_oneoffs').select('*').order('created_at'),
       ]);
       setCategories(c.data||[]);setItems(i.data||[]);setMonths(m.data||[]);
       setActuals(a.data||[]);setMonthBudgets(mb.data||[]);setGoals(g.data||[]);setAdhocList(ai.data||[]);
-      setObTransactions(ot.data||[]);setObMappings(om.data||[]);
+      setObTransactions(ot.data||[]);setObMappings(om.data||[]);setDebts(db.data||[]);setPlans(pl.data||[]);setOneoffs(oo.data||[]);
     }
     setLoading(false);
   },[generateDemoData]);
@@ -1191,7 +1353,7 @@ function App(){
   if(authLoading)return React.createElement('div',{className:'min-h-screen flex flex-col items-center justify-center gap-4 bg-slate-100'},React.createElement(Spinner),React.createElement('p',{className:'text-slate-500 text-sm'},'Loading…'));
   if(!session)return React.createElement(Login);
 
-  const shared={categories,items,months,actuals,monthBudgets,adhocList,goals,selectedMonth,setSelectedMonth,refresh,obTransactions,obMappings};
+  const shared={categories,items,months,actuals,monthBudgets,adhocList,goals,selectedMonth,setSelectedMonth,refresh,obTransactions,obMappings,debts,plans,oneoffs};
 
   if(loading)return React.createElement('div',{className:'min-h-screen flex flex-col items-center justify-center gap-4 bg-slate-100'},
     React.createElement(Spinner),React.createElement('p',{className:'text-slate-600 font-medium'},'Loading Reay Family Budget…')
@@ -1205,6 +1367,7 @@ function App(){
       page==='history'&&React.createElement(History,{d:shared}),
       page==='goals'&&React.createElement(Goals,{d:shared}),
       page==='banking'&&React.createElement(Banking,{d:shared,session}),
+      page==='plan'&&React.createElement(Plan,{d:shared,session}),
       page==='privacy'&&React.createElement(Privacy,{onBack:()=>setPage('dashboard')})
     ),
     React.createElement('footer',{className:'text-center text-xs text-slate-400 py-3 border-t border-slate-200 bg-white flex items-center justify-center gap-3'},

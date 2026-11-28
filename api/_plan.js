@@ -1,0 +1,307 @@
+// Monthly plan: gathers everything the household budget knows about the month
+// just closed and the month in progress, asks Claude for a structured plan
+// (review, debt payments, goal allocations, budget tweaks), and stores it as a
+// draft in month_plans for the user to edit and confirm in the Plan tab.
+
+const PRIORITY = { 1: 'Must', 2: 'Should', 3: 'Could', 4: 'Nice to have' };
+
+// JSON schema the model must return. Mirrors what the Plan tab renders/edits.
+export const PLAN_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['headline', 'last_month', 'income', 'debt', 'goals', 'budget_changes', 'watch_list', 'left_after_plan', 'notes'],
+  properties: {
+    headline: { type: 'string', description: 'One sentence: the state of the household finances and the single most important move this month.' },
+    last_month: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['summary', 'highlights'],
+      properties: {
+        summary: { type: 'string', description: 'Two or three sentences on the month just closed: income vs outgoings, where the money went, what was different from plan. If there is no data, say so plainly.' },
+        highlights: {
+          type: 'array',
+          description: 'Up to six lines worth attention: biggest overspends, notable underspends, anything that looks like a one-off or a mistake.',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['line', 'budget', 'actual', 'note'],
+            properties: {
+              line: { type: 'string' },
+              budget: { type: 'number' },
+              actual: { type: 'number' },
+              note: { type: 'string' },
+            },
+          },
+        },
+      },
+    },
+    income: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['expected', 'note'],
+      properties: {
+        expected: { type: 'number', description: 'Total income to plan this month on, in pounds: confirmed credits where they exist, otherwise the budgeted figure.' },
+        note: { type: 'string' },
+      },
+    },
+    debt: {
+      type: 'array',
+      description: 'One entry per active debt, even if the payment is just the minimum.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['debt_id', 'name', 'pay', 'rationale'],
+        properties: {
+          debt_id: { type: 'integer' },
+          name: { type: 'string' },
+          pay: { type: 'number', description: 'Pounds to pay this month.' },
+          rationale: { type: 'string' },
+        },
+      },
+    },
+    goals: {
+      type: 'array',
+      description: 'One entry per active goal; allocate 0 where nothing should go this month.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['goal_id', 'name', 'allocate', 'rationale'],
+        properties: {
+          goal_id: { type: 'integer' },
+          name: { type: 'string' },
+          allocate: { type: 'number', description: 'Pounds to put towards the goal this month.' },
+          rationale: { type: 'string' },
+        },
+      },
+    },
+    budget_changes: {
+      type: 'array',
+      description: 'Budget lines whose amount for THIS month should differ from the standing budget, with evidence. Empty if none.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['item_id', 'name', 'current', 'proposed', 'reason'],
+        properties: {
+          item_id: { type: 'integer' },
+          name: { type: 'string' },
+          current: { type: 'number' },
+          proposed: { type: 'number' },
+          reason: { type: 'string' },
+        },
+      },
+    },
+    watch_list: { type: 'array', items: { type: 'string' }, description: 'Short bullets: things to keep an eye on, questions for the household, data that looks wrong.' },
+    left_after_plan: { type: 'number', description: 'Pounds expected to be left over after all budgeted outgoings, debt payments and goal allocations. Negative if the plan does not balance.' },
+    notes: { type: 'string', description: 'Anything else worth saying, in plain English. Can be empty.' },
+  },
+};
+
+const money = (v) => Math.round((parseFloat(v) || 0) * 100) / 100;
+
+function dayBefore(iso) {
+  if (!iso) return null;
+  const d = new Date(iso + 'T00:00:00Z');
+  d.setUTCDate(d.getUTCDate() - 1);
+  return d.toISOString().slice(0, 10);
+}
+
+// Builds the data snapshot for the plan month and the month before it.
+export async function gatherPlanInput(sb, monthId) {
+  const [{ data: months }, { data: categories }, { data: items }, { data: goals }, { data: debts }] = await Promise.all([
+    sb.from('budget_months').select('id, month_label, month_date, start_date').order('month_date', { ascending: true }),
+    sb.from('budget_categories').select('id, name, sort_order').order('sort_order'),
+    sb.from('budget_items').select('id, name, category_id, budget_amount, sort_order, is_active').eq('is_active', true).order('sort_order'),
+    sb.from('budget_goals').select('id, name, target_amount, current_amount, target_date, priority, is_active').order('sort_order'),
+    sb.from('budget_debts').select('id, name, balance, apr, min_payment, is_active').eq('is_active', true).order('sort_order'),
+  ]);
+  const idx = (months || []).findIndex((m) => m.id === Number(monthId));
+  if (idx < 0) throw new Error('Month not found');
+  const planMonth = months[idx];
+  const priorMonth = idx > 0 ? months[idx - 1] : null;
+  const nextMonth = months[idx + 1] || null;
+  const monthIds = [planMonth.id, priorMonth?.id].filter(Boolean);
+
+  const [{ data: actuals }, { data: overrides }, { data: adhoc }, { data: mappings }, { data: oneoffs }, { data: priorPlan }] = await Promise.all([
+    sb.from('month_actuals').select('month_id, item_id, actual_amount').in('month_id', monthIds),
+    sb.from('month_budgets').select('month_id, item_id, budget_amount').in('month_id', monthIds),
+    sb.from('month_adhoc_income').select('month_id, description, amount').in('month_id', monthIds),
+    sb.from('ob_transaction_mappings').select('month_id, confirmed, ignored').in('month_id', monthIds),
+    sb.from('month_oneoffs').select('id, month_id, description, amount, goal_id, paid').in('month_id', monthIds),
+    priorMonth
+      ? sb.from('month_plans').select('status, plan, confirmed_at').eq('month_id', priorMonth.id).maybeSingle()
+      : Promise.resolve({ data: null }),
+  ]);
+
+  const catName = (id) => (categories || []).find((c) => c.id === id)?.name || 'Other';
+  const linesFor = (m) => {
+    if (!m) return null;
+    const lines = (items || []).map((it) => {
+      const ov = (overrides || []).find((o) => o.month_id === m.id && o.item_id === it.id);
+      const ac = (actuals || []).find((a) => a.month_id === m.id && a.item_id === it.id);
+      const budget = money(ov ? ov.budget_amount : it.budget_amount);
+      const actual = ac ? money(ac.actual_amount) : null;
+      return { item_id: it.id, name: it.name, category: catName(it.category_id), budget, actual, variance: actual === null ? null : money(budget - actual) };
+    });
+    const sum = (arr, k) => money(arr.reduce((s, l) => s + (l[k] || 0), 0));
+    const income = lines.filter((l) => l.category === 'Income');
+    const out = lines.filter((l) => l.category !== 'Income');
+    const adhocRows = (adhoc || []).filter((a) => a.month_id === m.id);
+    const maps = (mappings || []).filter((x) => x.month_id === m.id);
+    const startIso = m.start_date || m.month_date;
+    const endIso = m === planMonth ? (nextMonth ? dayBefore(nextMonth.start_date || nextMonth.month_date) : null) : dayBefore(planMonth.start_date || planMonth.month_date);
+    const today = new Date().toISOString().slice(0, 10);
+    const days = (a, b) => Math.round((new Date(b + 'T00:00:00Z') - new Date(a + 'T00:00:00Z')) / 864e5) + 1;
+    const oneOffRows = (oneoffs || []).filter((o) => o.month_id === m.id);
+    return {
+      label: m.month_label,
+      start_date: startIso,
+      end_date: endIso,
+      days_total: endIso ? days(startIso, endIso) : null,
+      days_elapsed: today >= startIso ? Math.min(days(startIso, today), endIso ? days(startIso, endIso) : 9999) : 0,
+      one_offs: oneOffRows.map((o) => ({ id: o.id, description: o.description, amount: money(o.amount), paid_from: o.goal_id ? 'goal:' + o.goal_id : 'this month income', paid: o.paid })),
+      income_budget: sum(income, 'budget'),
+      income_actual: sum(income, 'actual') + money(adhocRows.reduce((s, a) => s + (parseFloat(a.amount) || 0), 0)),
+      outgoings_budget: sum(out, 'budget'),
+      outgoings_actual: sum(out, 'actual'),
+      adhoc_income: adhocRows.map((a) => ({ description: a.description, amount: money(a.amount) })),
+      bank_transactions: { confirmed: maps.filter((x) => x.confirmed && !x.ignored).length, pending_review: maps.filter((x) => !x.confirmed && !x.ignored).length },
+      lines,
+    };
+  };
+
+  return {
+    today: new Date().toISOString().slice(0, 10),
+    plan_month: linesFor(planMonth),
+    prior_month: linesFor(priorMonth),
+    goals: (goals || [])
+      .filter((g) => g.is_active !== false)
+      .map((g) => ({ goal_id: g.id, name: g.name, priority: PRIORITY[g.priority] || 'Should', target: money(g.target_amount), saved: money(g.current_amount), target_date: g.target_date })),
+    debts: (debts || []).map((d) => ({ debt_id: d.id, name: d.name, balance: money(d.balance), apr_percent: d.apr === null ? null : Number(d.apr), min_payment: d.min_payment === null ? null : money(d.min_payment) })),
+    prior_plan: priorPlan?.plan
+      ? { status: priorPlan.status, headline: priorPlan.plan.headline, debt: priorPlan.plan.debt, goals: priorPlan.plan.goals, budget_changes: priorPlan.plan.budget_changes }
+      : null,
+  };
+}
+
+const SYSTEM = `You are the monthly planner for the Reay family budget (a UK household: Jarryd, Charlie, two young children, two dogs). You get the numbers for the budget month just closed and the month in progress, and you return a plan the family will read, edit and confirm in their app.
+
+How their budget works:
+- Budget months run payday to payday: Charlie is paid on the 25th and Jarryd on the last working day of the month, so a month's income lands in its first week. Most direct debits also go out in that week.
+- Categories: Income, Fixed (mortgage, nursery, cars, utilities, subscriptions), Variable (food, travel, petrol, extras), Pets, Savings. "Goals Funding" in Savings is the pot that gets split across the savings goals. "Credit Card Payments" in Variable is money sent to the card; the card's own spending may also appear itemised, so flag any double counting you suspect.
+- Goals carry a priority: Must, Should, Could, Nice to have. In a tight month, Must stays fully funded and lower grades are scaled back.
+- Debts have a balance, an APR and a minimum payment. Paying down high-APR debt beats funding Could / Nice to have goals; Must goals (emergency fund) still get something.
+- One-offs are known irregular costs for the month (car service, holiday balance, a birthday). One paid from "this month income" comes off the money available before any allocation. One linked to a goal is paid from that goal's savings: it does not hit this month's income, but it shows the goal is being spent and may need topping up.
+- Goal urgency: the gap to fund is target minus saved; spread it over the months left to the target date. A goal due within two months that still has a gap is urgent whatever its grade. A goal already past its date with a gap needs a decision, not silent funding.
+- Household preference, stated by Jarryd and Charlie: split spare money between paying down the card and building cash savings. Do not recommend putting everything against the card even though its interest is higher; they want a liquid buffer and the emergency fund growing. Mention the interest cost of that choice at most once, in the watch list, when the card APR is high.
+- "actual" is null where nothing has been recorded yet. Early in a month that is normal. If the prior month has no actuals at all, say the review is not possible yet rather than inventing one.
+
+What to do:
+1. Review the month just closed: income vs outgoings, biggest variances, anything that looks like a one-off or a data error.
+2. Decide the income to plan on for the month in progress: confirmed credits where present, else budget.
+3. Propose debt payments (at least each minimum) and goal allocations that fit inside the money available (Goals Funding budget plus any genuine surplus), and say why.
+4. Propose budget changes for this month only where the evidence supports them (a known price rise, a recurring overspend, a line that is clearly wrong).
+5. Compute left_after_plan = expected income - budgeted outgoings (after your proposed changes) - one-offs paid from income - debt payments beyond what is already budgeted - goal allocations beyond the Goals Funding budget.
+
+Style: plain British English, specific pounds (whole pounds are fine), no filler, no praise, no emojis. Short rationales. Put data problems in watch_list, not in the plan numbers.`;
+
+export async function generatePlan(sb, monthId) {
+  if (!process.env.ANTHROPIC_API_KEY) throw new Error('ANTHROPIC_API_KEY not configured');
+  const input = await gatherPlanInput(sb, monthId);
+
+  const response = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-api-key': process.env.ANTHROPIC_API_KEY,
+      'anthropic-version': '2023-06-01',
+      'anthropic-beta': 'server-side-fallback-2026-07-01',
+    },
+    body: JSON.stringify({
+      model: 'claude-opus-5-5',
+      max_tokens: 16000,
+      system: SYSTEM,
+      output_config: { effort: 'high', format: { type: 'json_schema', schema: PLAN_SCHEMA } },
+      fallbacks: 'default',
+      messages: [
+        {
+          role: 'user',
+          content: `Plan the budget month "${input.plan_month.label}" (${input.plan_month.start_date} to ${input.plan_month.end_date || 'ongoing'}). Today is ${input.today}.\n\nData:\n${JSON.stringify(input, null, 1)}`,
+        },
+      ],
+    }),
+  });
+  if (!response.ok) throw new Error(`Anthropic API error ${response.status}: ${await response.text()}`);
+  const data = await response.json();
+  if (data.stop_reason === 'refusal') throw new Error(`Claude declined (${data.stop_details?.category || 'unknown'})`);
+  if (data.stop_reason === 'max_tokens') throw new Error('Plan was cut off; try again');
+  const text = (data.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('').trim();
+  const plan = JSON.parse(text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, ''));
+
+  const now = new Date().toISOString();
+  const { data: saved, error } = await sb
+    .from('month_plans')
+    .upsert(
+      { month_id: Number(monthId), status: 'draft', model: data.model || 'claude-opus-5-5', input, plan, generated_at: now, confirmed_at: null, updated_at: now },
+      { onConflict: 'month_id' }
+    )
+    .select('id, month_id, status, plan, generated_at, model')
+    .single();
+  if (error) throw error;
+  return { ...saved, usage: data.usage };
+}
+
+// Mid-month check-in: a short read on how the month in progress is going.
+export const CHECKIN_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['headline', 'status', 'left_to_spend', 'lines_at_risk', 'suggestions'],
+  properties: {
+    headline: { type: 'string', description: 'One sentence on how the month is going.' },
+    status: { type: 'string', enum: ['on_track', 'watch', 'off_track'] },
+    left_to_spend: { type: 'number', description: 'Pounds of budgeted variable spending still available for the rest of the month (Variable and Pets lines, budget minus actual so far).' },
+    lines_at_risk: {
+      type: 'array',
+      description: 'Lines already over budget or spending faster than the days elapsed would suggest, up to six.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['line', 'budget', 'actual', 'note'],
+        properties: { line: { type: 'string' }, budget: { type: 'number' }, actual: { type: 'number' }, note: { type: 'string' } },
+      },
+    },
+    suggestions: { type: 'array', items: { type: 'string' }, description: 'Up to four short, concrete things to do or decide before the month ends. Empty if nothing is needed.' },
+  },
+};
+
+const CHECKIN_SYSTEM = 'You give the Reay family a quick mid-month read on their budget month in progress. Budget months run payday to payday; most fixed costs go out in the first week, so compare variable lines (Food, Travel, Petrol, extras, pets) against the share of the month elapsed, and treat fixed lines as either paid or not yet paid rather than "over". Bank transactions still pending review are not in the actuals yet: say so if there are many. One-offs not yet paid are still to come. If a confirmed plan exists for the month, judge against it. Plain British English, specific pounds, no filler, no emojis.';
+
+export async function generateCheckin(sb, monthId) {
+  if (!process.env.ANTHROPIC_API_KEY) throw new Error('ANTHROPIC_API_KEY not configured');
+  const input = await gatherPlanInput(sb, monthId);
+  const { data: planRow } = await sb.from('month_plans').select('status, plan').eq('month_id', monthId).maybeSingle();
+  const payload = { today: input.today, month: input.plan_month, goals: input.goals, debts: input.debts, plan: planRow?.status === 'confirmed' ? planRow.plan : null };
+
+  const response = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-api-key': process.env.ANTHROPIC_API_KEY,
+      'anthropic-version': '2023-06-01',
+      'anthropic-beta': 'server-side-fallback-2026-07-01',
+    },
+    body: JSON.stringify({
+      model: 'claude-opus-5-5',
+      max_tokens: 8000,
+      system: CHECKIN_SYSTEM,
+      output_config: { effort: 'medium', format: { type: 'json_schema', schema: CHECKIN_SCHEMA } },
+      fallbacks: 'default',
+      messages: [{ role: 'user', content: 'How are we doing in "' + input.plan_month.label + '"? Day ' + input.plan_month.days_elapsed + ' of ' + (input.plan_month.days_total || '?') + '.\n\nData:\n' + JSON.stringify(payload, null, 1) }],
+    }),
+  });
+  if (!response.ok) throw new Error('Anthropic API error ' + response.status + ': ' + (await response.text()));
+  const data = await response.json();
+  if (data.stop_reason === 'refusal') throw new Error('Claude declined (' + (data.stop_details?.category || 'unknown') + ')');
+  const text = (data.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('').trim();
+  const checkin = JSON.parse(text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, ''));
+  return { ...checkin, generated_at: new Date().toISOString(), model: data.model, days_elapsed: input.plan_month.days_elapsed, days_total: input.plan_month.days_total };
+}
