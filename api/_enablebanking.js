@@ -106,8 +106,9 @@ export async function adjustActual(sb, monthId, itemId, delta) {
 
 // Picks the budget month a transaction date falls in. Budget months run payday
 // to payday (start_date, about the 25th), so a payment on the 24th belongs to
-// the previous month. `months` must be sorted ascending by month_date. Falls
-// back to the latest month when the date is unknown or before the first month.
+// the previous month. `months` must be sorted ascending by month_date. Returns
+// null for a date before the first month (callers skip those rows); an
+// unreadable date goes to the latest month.
 export function monthIdFor(months, dateStr) {
   if (!months?.length) return null;
   const t = dateStr ? new Date(dateStr + 'T00:00:00Z').getTime() : NaN;
@@ -118,5 +119,5 @@ export function monthIdFor(months, dateStr) {
     if (start <= t) chosen = m;
     else break;
   }
-  return (chosen || months[months.length - 1]).id;
+  return chosen ? chosen.id : null;
 }

@@ -31,7 +31,9 @@ Budget Tool/
 ├── index.html          ← The entire web app (React via CDN, no bundler)
 ├── sw.js               ← Service worker (bump CACHE_NAME on every index.html change)
 ├── manifest.json, icons/, icon.svg  ← PWA
-├── api/                ← Vercel serverless functions (open banking, AI proxy)
+├── api/                ← Vercel serverless functions: ob-import (CSV statements), ob-confirm,
+│                          ob-* (parked Enable Banking pull), ai-savings; _statement.js parser,
+│                          _categorise.js Claude matcher, _enablebanking.js shared helpers
 ├── vercel.json         ← SPA rewrite + daily cron
 ├── package.json        ← supabase-js for the api/ functions only
 ├── HANDOFF.md          ← Live status, backlog, conventions (read first)
@@ -163,8 +165,8 @@ Both views use `COALESCE(month_budgets.budget_amount, budget_items.budget_amount
 #### Open banking tables (added April–June 2026)
 
 - `ob_connections` — one row per user: `institution_id`, `status` (pending / connected / expired), `session_id`, `authorization_id`, `account_ids[]`, `consent_expiry`, `last_pull_at`. Legacy columns `access_token`, `refresh_token`, `requisition_id`, `token_expiry` are unused by Enable Banking.
-- `ob_transactions` — pulled transactions: `provider_transaction_id` (unique with `user_id`), `account_id`, `transaction_date`, `description`, `amount` (debits negative), `currency`.
-- `ob_transaction_mappings` — one per transaction: `item_id`, `month_id`, `confidence`, `source` (ai / manual), `confirmed`, `ignored`. Confirmed, non-ignored mappings are what feed `month_actuals`.
+- `ob_transactions` — bank transactions from either source: `provider_transaction_id` (unique with `user_id`; CSV imports use `csv:` + a hash of account, date, amount, description and balance so re-imports dedupe), `account_id`, `transaction_date`, `description`, `amount` (debits negative), `currency`, `transaction_type` (Halifax code such as DD, DEB, SO, BGC).
+- `ob_transaction_mappings` — one per transaction: `item_id`, `month_id` (payday-to-payday month the transaction date falls in), `confidence`, `source` (`ai`, or `pending` when Claude was unavailable), `confirmed`, `ignored`. Confirmed, non-ignored mappings are what feed `month_actuals`; `ob-confirm` moves amounts between lines idempotently.
 
 #### `budget_goals`
 Savings goals.

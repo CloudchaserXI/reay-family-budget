@@ -906,8 +906,9 @@ function Privacy({onBack}){
   );
 }
 function Banking({d,session}){
-  const{items,categories,actuals,monthBudgets,obTransactions,obMappings,selectedMonth,refresh}=d;
-  const[obStatus,setObStatus]=useState(null);const[connecting,setConnecting]=useState(false);const[error,setError]=useState('');const[demoMode,setDemoMode]=useState(false);const[institutions,setInstitutions]=useState([]);const[selectedBank,setSelectedBank]=useState('');
+  const{items,categories,actuals,monthBudgets,obTransactions,obMappings,selectedMonth,months,refresh}=d;
+  const[obStatus,setObStatus]=useState(null);const[connecting,setConnecting]=useState(false);const[error,setError]=useState('');const[demoMode,setDemoMode]=useState(false);const[institutions,setInstitutions]=useState([]);const[selectedBank,setSelectedBank]=useState('');const[showConnect,setShowConnect]=useState(false);
+  const[importing,setImporting]=useState(false);const[importResult,setImportResult]=useState(null);const[importError,setImportError]=useState('');const[ignoreBefore,setIgnoreBefore]=useState('');const[assign,setAssign]=useState({});const[busyId,setBusyId]=useState(null);
   const demoMappings=[
     {id:1,transaction_id:101,item_id:items.find(i=>i.name==='Food')?.id,confidence:0.95,confirmed:false,ignored:false},
     {id:2,transaction_id:102,item_id:items.find(i=>i.name==='Petrol')?.id,confidence:0.88,confirmed:false,ignored:false},
@@ -920,29 +921,82 @@ function Banking({d,session}){
   ];
   const txnsToUse=demoMode?demoTxns:obTransactions;
   const mapsToUse=demoMode?demoMappings:obMappings;
-  useEffect(()=>{if(!session?.access_token)return;const fetchStatus=async()=>{try{const res=await fetch('/api/ob-status',{headers:{Authorization:'Bearer '+session.access_token}});const data=await res.json();setObStatus(data);}catch(err){console.error('Fetch status error:',err);}};fetchStatus();},[session?.access_token]);
-  useEffect(()=>{const fetchInstitutions=async()=>{try{const res=await fetch('/api/ob-institutions?country=gb');const data=await res.json();if(res.ok&&Array.isArray(data.institutions))setInstitutions(data.institutions);}catch(err){console.error('Fetch institutions error:',err);}};fetchInstitutions();},[]);
+  // Default the import cut-off to the start of the latest budget month (payday), so an export covering earlier weeks does not pollute it.
+  useEffect(()=>{if(!ignoreBefore&&months?.length){const last=months[months.length-1];setIgnoreBefore(last.start_date||last.month_date||'');}},[months]);
+  useEffect(()=>{if(!session?.access_token||session.access_token==='demo-token')return;const fetchStatus=async()=>{try{const res=await fetch('/api/ob-status',{headers:{Authorization:'Bearer '+session.access_token}});const data=await res.json();setObStatus(data);}catch(err){console.error('Fetch status error:',err);}};fetchStatus();},[session?.access_token]);
+  // Only ask for the bank list when the (parked) open-banking panel is opened; the route errors until Enable Banking is configured.
+  useEffect(()=>{if(!showConnect||institutions.length)return;const fetchInstitutions=async()=>{try{const res=await fetch('/api/ob-institutions?country=gb');const data=await res.json();if(res.ok&&Array.isArray(data.institutions))setInstitutions(data.institutions);else setError(data.error||'Bank list unavailable');}catch(err){console.error('Fetch institutions error:',err);}};fetchInstitutions();},[showConnect]);
   const handleConnect=async()=>{if(!session?.user?.id){setError('Not authenticated');return;}if(!selectedBank){setError('Please choose your bank first');return;}setConnecting(true);setError('');try{const res=await fetch(`/api/ob-auth-url?userId=${encodeURIComponent(session.user.id)}&institution=${encodeURIComponent(selectedBank)}`);const data=await res.json();if(!res.ok){throw new Error(data.error||`API error: ${res.status}`);}const{url}=data;if(!url)throw new Error('No auth URL returned');window.location.href=url;}catch(err){console.error('Connect error:',err);setError('Failed to connect: '+err.message);setConnecting(false);}};
+  const handleImport=async e=>{
+    const file=e.target.files?.[0];e.target.value='';if(!file)return;
+    setImporting(true);setImportError('');setImportResult(null);
+    try{
+      const csv=await file.text();
+      const res=await fetch('/api/ob-import',{method:'POST',headers:{Authorization:'Bearer '+session.access_token,'Content-Type':'application/json'},body:JSON.stringify({csv,filename:file.name,ignoreBefore:ignoreBefore||null})});
+      const data=await res.json();
+      if(!res.ok)throw new Error(data.error||('Import failed: '+res.status));
+      setImportResult(data);await refresh();
+    }catch(err){setImportError(err.message);}
+    finally{setImporting(false);}
+  };
+  const decide=async(m,body)=>{
+    setBusyId(m.id);setError('');
+    try{
+      const res=await fetch('/api/ob-confirm',{method:'POST',headers:{Authorization:'Bearer '+session.access_token,'Content-Type':'application/json'},body:JSON.stringify({mappingId:m.id,...body})});
+      const data=await res.json();if(!res.ok)throw new Error(data.error||'Update failed');
+      await refresh();
+    }catch(err){setError(err.message);}
+    finally{setBusyId(null);}
+  };
+  const confirmMapping=m=>{const itemId=assign[m.id]!==undefined?assign[m.id]:m.item_id;if(!itemId){setError('Choose a budget line for "'+m.tx.description+'" before confirming.');return;}decide(m,{itemId,confirmed:true,ignored:false});};
+  const skipMapping=m=>decide(m,{ignored:true,confirmed:false});
   const pendingMappings=mapsToUse.filter(m=>!m.confirmed&&!m.ignored);
-  const confirmedTxns=mapsToUse.filter(m=>m.confirmed).map(m=>({...m,tx:txnsToUse.find(t=>t.id===m.transaction_id)})).filter(m=>m.tx);
+  const confirmedTxns=mapsToUse.filter(m=>m.confirmed&&!m.ignored).map(m=>({...m,tx:txnsToUse.find(t=>t.id===m.transaction_id)})).filter(m=>m.tx);
   const groupByItem=txns=>txns.reduce((acc,t)=>{const key=t.item_id||'unmapped';if(!acc[key])acc[key]=[];acc[key].push(t);return acc},{});
   const pendingByItem=groupByItem(pendingMappings.map(m=>({...m,tx:txnsToUse.find(t=>t.id===m.transaction_id)})).filter(m=>m.tx));
   const confirmedByItem=groupByItem(confirmedTxns);
+  const hasData=demoMode||obStatus?.connected||txnsToUse.length>0;
+  const fmtDate=s=>{try{return new Date(s+(s.length===10?'T00:00:00':'')).toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'})}catch(_){return s}};
+  const lineSelect=m=>React.createElement('select',{value:assign[m.id]!==undefined?(assign[m.id]||''):(m.item_id||''),onChange:e=>setAssign({...assign,[m.id]:e.target.value?parseInt(e.target.value,10):null}),className:'border border-slate-300 rounded-lg px-2 py-1.5 text-xs text-slate-700 w-full bg-white'},
+    React.createElement('option',{value:''},'Choose budget line…'),
+    ...categories.map(c=>React.createElement('optgroup',{key:c.id,label:c.name},...items.filter(i=>i.category_id===c.id&&i.is_active!==false).map(i=>React.createElement('option',{key:i.id,value:i.id},i.name))))
+  );
   return React.createElement('div',{className:'fade-in space-y-6'},
-    React.createElement('div',{className:'flex items-center justify-between'},React.createElement('div',null,React.createElement('h2',{className:'text-xl font-bold text-slate-800'},'🏦 Bank Connection'),React.createElement('p',{className:'text-slate-400 text-sm mt-0.5'},'Review and confirm transaction categorizations')),React.createElement('button',{onClick:()=>setDemoMode(!demoMode),className:`text-xs font-medium px-3 py-1.5 rounded-lg transition-colors ${demoMode?'bg-amber-100 text-amber-700 border border-amber-300':'bg-slate-100 text-slate-600 border border-slate-300'}`},demoMode?'📋 Demo Mode ON':'📋 Demo Mode')),
-    error&&React.createElement('div',{className:'bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-lg text-sm'},error),
+    React.createElement('div',{className:'flex items-center justify-between'},React.createElement('div',null,React.createElement('h2',{className:'text-xl font-bold text-slate-800'},'🏦 Banking'),React.createElement('p',{className:'text-slate-400 text-sm mt-0.5'},'Import a Halifax statement, then confirm how each transaction maps to the budget')),React.createElement('button',{onClick:()=>setDemoMode(!demoMode),className:`text-xs font-medium px-3 py-1.5 rounded-lg transition-colors ${demoMode?'bg-amber-100 text-amber-700 border border-amber-300':'bg-slate-100 text-slate-600 border border-slate-300'}`},demoMode?'📋 Demo Mode ON':'📋 Demo Mode')),
+    error&&React.createElement('div',{className:'bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-lg text-sm flex justify-between items-start'},React.createElement('span',null,error),React.createElement('button',{onClick:()=>setError(''),className:'text-red-400 hover:text-red-600 ml-3'},'✕')),
     demoMode&&React.createElement('div',{className:'bg-blue-50 border border-blue-200 text-blue-800 px-4 py-3 rounded-lg text-sm'},'📋 Demo Mode: Showing sample transactions to test the UI'),
     obStatus?.daysUntilExpiry<=7&&obStatus.daysUntilExpiry>0&&React.createElement('div',{className:'bg-amber-50 border border-amber-200 text-amber-800 px-4 py-3 rounded-lg text-sm'},'⚠ Bank consent expires in '+obStatus.daysUntilExpiry+' days'),
-    obStatus?.connected||demoMode?React.createElement('div',{className:'space-y-6'},
+    !demoMode&&React.createElement('div',{className:'bg-white border border-slate-200 rounded-lg p-5'},
+      React.createElement('h3',{className:'text-lg font-bold text-slate-800'},'📥 Import a statement'),
+      React.createElement('p',{className:'text-sm text-slate-500 mt-1 mb-4'},'Export a CSV from Halifax online banking (Statements → Export) and drop it here. Lines already imported are skipped, so overlapping exports are safe. Transactions are matched to budget lines automatically; anything uncertain waits below for you to confirm.'),
+      React.createElement('div',{className:'flex flex-col sm:flex-row sm:items-end gap-3'},
+        React.createElement('div',null,
+          React.createElement('label',{className:'block text-xs font-medium text-slate-500 mb-1'},'Ignore transactions before'),
+          React.createElement('input',{type:'date',value:ignoreBefore,onChange:e=>setIgnoreBefore(e.target.value),className:'border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-700'})
+        ),
+        React.createElement('label',{className:`inline-flex items-center justify-center bg-navy-800 hover:bg-navy-900 text-white px-5 py-2.5 rounded-lg font-medium text-sm cursor-pointer transition-colors ${importing?'opacity-50 pointer-events-none':''}`},
+          importing?'Importing…':'Choose CSV file…',
+          React.createElement('input',{type:'file',accept:'.csv,text/csv',onChange:handleImport,disabled:importing,className:'hidden'})
+        ),
+        selectedMonth&&React.createElement('p',{className:'text-xs text-slate-400 sm:ml-auto'},'Current budget month: '+selectedMonth.month_label+(selectedMonth.start_date?' (from '+fmtDate(selectedMonth.start_date)+')':''))
+      ),
+      importError&&React.createElement('p',{className:'text-red-600 text-sm mt-3'},importError),
+      importResult&&React.createElement('div',{className:'mt-4 bg-slate-50 border border-slate-200 rounded-lg p-3 text-sm text-slate-700'},
+        React.createElement('p',{className:'font-medium'},importResult.imported+' new transaction'+(importResult.imported===1?'':'s')+' added'+(importResult.duplicates?' · '+importResult.duplicates+' already present':'')+(importResult.skipped?' · '+importResult.skipped+' ignored (before '+fmtDate(importResult.ignoreBefore||'')+' or before the first budget month)':'')),
+        importResult.toCategorise>0&&React.createElement('p',{className:'mt-1'},importResult.autoConfirmed+' matched automatically · '+importResult.pending+' waiting for review below'),
+        (importResult.warnings||[]).length>0&&React.createElement('ul',{className:'mt-2 text-xs text-amber-700 list-disc pl-5'},...importResult.warnings.slice(0,5).map((w,i)=>React.createElement('li',{key:i},w)))
+      )
+    ),
+    hasData?React.createElement('div',{className:'space-y-6'},
       demoMode?React.createElement('div',{className:'bg-blue-50 border border-blue-300 p-4 rounded-lg flex justify-between items-center'},
         React.createElement('div',null,React.createElement('p',{className:'text-blue-800 text-sm font-medium'},'📋 Demo Mode'),React.createElement('p',{className:'text-blue-600 text-xs mt-1'},'Testing with sample transactions')),
         React.createElement('button',{onClick:()=>setDemoMode(false),className:'text-blue-600 hover:text-blue-700 text-sm font-medium'},'Exit Demo')
-      ):React.createElement('div',{className:'bg-emerald-50 border border-emerald-200 p-4 rounded-lg flex justify-between items-center'},
+      ):obStatus?.connected?React.createElement('div',{className:'bg-emerald-50 border border-emerald-200 p-4 rounded-lg flex justify-between items-center'},
         React.createElement('div',null,React.createElement('p',{className:'text-emerald-800 text-sm font-medium'},'✓ Bank connected'),React.createElement('p',{className:'text-emerald-600 text-xs mt-1'},'Last updated: '+(obStatus.lastPullAt?new Date(obStatus.lastPullAt).toLocaleDateString():'pending'))),
         React.createElement('button',{onClick:()=>{if(confirm('Disconnect?')){fetch('/api/ob-disconnect',{method:'POST',headers:{Authorization:'Bearer '+session.access_token}}).then(()=>window.location.reload());}},className:'text-red-600 hover:text-red-700 text-sm font-medium'},'Disconnect')
-      ),
+      ):null,
       React.createElement('div',{className:'bg-white border border-slate-200 rounded-lg overflow-hidden'},
-        React.createElement('div',{className:'px-5 py-4 border-b border-slate-200'},React.createElement('h3',{className:'text-lg font-bold text-slate-800'},'📊 Monthly Budget Summary')),
+        React.createElement('div',{className:'px-5 py-4 border-b border-slate-200'},React.createElement('h3',{className:'text-lg font-bold text-slate-800'},'📊 Monthly Budget Summary'),selectedMonth&&React.createElement('p',{className:'text-xs text-slate-400 mt-0.5'},selectedMonth.month_label+' · lines with spending recorded')),
         React.createElement('table',{className:'w-full text-sm'},
           React.createElement('thead',null,
             React.createElement('tr',{className:'border-b border-slate-200 bg-slate-50'},
@@ -953,7 +1007,7 @@ function Banking({d,session}){
             )
           ),
           React.createElement('tbody',null,
-            ...Object.entries(items.reduce((acc,item)=>{const actual=actuals.find(a=>a.month_id===selectedMonth?.id&&a.item_id===item.id);const budget=monthBudgets.find(mb=>mb.month_id===selectedMonth?.id&&mb.item_id===item.id);if(actual||budget){const cat=categories.find(c=>c.id===item.category_id)?.name||'Other';if(!acc[cat])acc[cat]=[];acc[cat].push({item,actual:actual?.actual_amount||0,budget:budget?.budget_amount||0});}return acc},{})).flatMap(([cat,catItems])=>[
+            ...Object.entries(items.reduce((acc,item)=>{const actual=actuals.find(a=>a.month_id===selectedMonth?.id&&a.item_id===item.id);const override=monthBudgets.find(mb=>mb.month_id===selectedMonth?.id&&mb.item_id===item.id);if(actual){const cat=categories.find(c=>c.id===item.category_id)?.name||'Other';if(!acc[cat])acc[cat]=[];acc[cat].push({item,actual:parseFloat(actual.actual_amount)||0,budget:parseFloat(override?override.budget_amount:item.budget_amount)||0});}return acc},{})).flatMap(([cat,catItems])=>[
               React.createElement('tr',{key:'cat-'+cat,className:'border-b border-slate-200 bg-slate-50 font-semibold'},
                 React.createElement('td',{className:'px-5 py-3 text-slate-800'},cat),
                 React.createElement('td',{className:'text-right px-5 py-3 text-slate-800'},gbp(catItems.reduce((s,i)=>s+i.actual,0))),
@@ -970,48 +1024,50 @@ function Banking({d,session}){
           )
         )
       ),
-      pendingMappings.length>0?React.createElement('div',{className:'bg-blue-50 border border-blue-200 p-4 rounded-lg'},React.createElement('p',{className:'text-blue-800 text-sm font-medium'},'📋 '+pendingMappings.length+' transactions pending review')):React.createElement('div',{className:'bg-slate-50 border border-slate-200 p-4 rounded-lg'},React.createElement('p',{className:'text-slate-600 text-sm'},'All transactions confirmed!')),
+      pendingMappings.length>0?React.createElement('div',{className:'bg-blue-50 border border-blue-200 p-4 rounded-lg'},React.createElement('p',{className:'text-blue-800 text-sm font-medium'},'📋 '+pendingMappings.length+' transaction'+(pendingMappings.length===1?'':'s')+' waiting for review. Pick a budget line where needed, then Confirm; Skip anything that is not spending (transfers between your own accounts, refunds).')):React.createElement('div',{className:'bg-slate-50 border border-slate-200 p-4 rounded-lg'},React.createElement('p',{className:'text-slate-600 text-sm'},txnsToUse.length?'All transactions confirmed.':'No transactions yet. Import a statement above.')),
       pendingMappings.length>0&&Object.entries(pendingByItem).map(([itemId,txns])=>React.createElement('div',{key:itemId,className:'bg-white border border-slate-200 rounded-lg overflow-hidden'},
-        React.createElement('div',{className:'bg-slate-50 px-4 py-3 border-b border-slate-200'},React.createElement('p',{className:'font-semibold text-slate-800'},itemId==='unmapped'?'Unmapped':items.find(i=>i.id==itemId)?.name||'Unknown')),
+        React.createElement('div',{className:'bg-slate-50 px-4 py-3 border-b border-slate-200'},React.createElement('p',{className:'font-semibold text-slate-800'},itemId==='unmapped'?'Needs a budget line':'Suggested: '+(items.find(i=>i.id==itemId)?.name||'Unknown'))),
         React.createElement('div',{className:'divide-y divide-slate-100'},
           ...txns.map(m=>React.createElement('div',{key:m.id,className:'p-4'},
-            React.createElement('div',{className:'flex gap-2 mb-4'},
-              React.createElement('button',{onClick:()=>{fetch('/api/ob-confirm',{method:'POST',headers:{Authorization:'Bearer '+session.access_token,'Content-Type':'application/json'},body:JSON.stringify({mapping_id:m.id,confirmed:true})}).then(()=>refresh());},className:'flex-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors'},'✓ Confirm'),
-              React.createElement('button',{onClick:()=>{fetch('/api/ob-confirm',{method:'POST',headers:{Authorization:'Bearer '+session.access_token,'Content-Type':'application/json'},body:JSON.stringify({mapping_id:m.id,ignored:true})}).then(()=>refresh());},className:'flex-1 bg-slate-100 hover:bg-slate-200 text-slate-600 border border-slate-300 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors'},'Skip')
-            ),
             React.createElement('div',{className:'flex justify-between items-start mb-3'},
               React.createElement('div',{className:'flex-1'},
                 React.createElement('p',{className:'font-medium text-slate-800'},m.tx.description),
-                React.createElement('p',{className:'text-xs text-slate-500 mt-1'},new Date(m.tx.transaction_date).toLocaleDateString())
+                React.createElement('p',{className:'text-xs text-slate-500 mt-1'},fmtDate(m.tx.transaction_date)+(m.tx.amount>0?' · money in':''))
               ),
-              React.createElement('p',{className:'font-bold text-slate-800 ml-3'},gbp(Math.abs(m.tx.amount)))
+              React.createElement('p',{className:`font-bold ml-3 ${m.tx.amount>0?'text-emerald-700':'text-slate-800'}`},gbp2(m.tx.amount))
             ),
-            React.createElement('div',{className:'grid grid-cols-2 sm:grid-cols-4 gap-3 pb-3 border-b border-slate-100'},
-              React.createElement('div',null,React.createElement('p',{className:'text-xs text-slate-500'},'Actual'),React.createElement('p',{className:'font-bold text-slate-800'},gbp(Math.abs(m.tx.amount)))),
-              itemId!=='unmapped'?React.createElement('div',null,React.createElement('p',{className:'text-xs text-slate-500'},'Budget'),React.createElement('p',{className:'font-medium text-slate-700'},gbp(items.find(i=>i.id==itemId)?.budget_amount||0))):null,
-              itemId!=='unmapped'?React.createElement('div',null,React.createElement('p',{className:'text-xs text-slate-500'},'Variance'),React.createElement('p',{className:`font-bold ${Math.abs(m.tx.amount)<=parseFloat(items.find(i=>i.id==itemId)?.budget_amount||0)?'text-emerald-600':'text-red-600'}`},gbp(parseFloat(items.find(i=>i.id==itemId)?.budget_amount||0)-Math.abs(m.tx.amount)))):null,
-              React.createElement('div',null,React.createElement('p',{className:'text-xs text-slate-500'},'Confidence'),React.createElement('p',{className:`font-bold ${m.confidence>=0.9?'text-emerald-600':'text-amber-600'}`},(m.confidence*100).toFixed(0)+'%'))
-            )
+            React.createElement('div',{className:'grid grid-cols-1 sm:grid-cols-[1fr_auto_auto] gap-2 items-center'},
+              lineSelect(m),
+              React.createElement('button',{onClick:()=>confirmMapping(m),disabled:busyId===m.id,className:'bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-emerald-700 border border-emerald-200 px-4 py-1.5 rounded-lg text-xs font-medium transition-colors'},busyId===m.id?'Saving…':'✓ Confirm'),
+              React.createElement('button',{onClick:()=>skipMapping(m),disabled:busyId===m.id,className:'bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-600 border border-slate-300 px-4 py-1.5 rounded-lg text-xs font-medium transition-colors'},'Skip')
+            ),
+            React.createElement('p',{className:'text-xs text-slate-400 mt-2'},m.confidence>0?'Match confidence '+(m.confidence*100).toFixed(0)+'%':'Not matched automatically')
           ))
         )
       )),
       confirmedTxns.length>0&&React.createElement('div',{className:'border-t-2 border-slate-200 pt-6'},
         React.createElement('h3',{className:'text-lg font-bold text-slate-800 mb-4'},'✅ Confirmed ('+confirmedTxns.length+')'),
         Object.entries(confirmedByItem).map(([itemId,txns])=>React.createElement('div',{key:itemId,className:'mb-4 bg-slate-50 p-3 rounded-lg'},
-          React.createElement('p',{className:'font-semibold text-slate-700 mb-2'},items.find(i=>i.id==itemId)?.name||'Unknown'),
+          React.createElement('div',{className:'flex justify-between mb-2'},React.createElement('p',{className:'font-semibold text-slate-700'},items.find(i=>i.id==itemId)?.name||'Unknown'),React.createElement('p',{className:'font-semibold text-slate-700'},gbp2(txns.reduce((s,t)=>s+Math.abs(t.tx.amount),0)))),
           React.createElement('div',{className:'space-y-1 text-sm'},
-            ...txns.map(t=>React.createElement('p',{key:t.id,className:'flex justify-between text-slate-600'},React.createElement('span',null,t.tx.description),React.createElement('span',{className:'font-medium'},gbp(Math.abs(t.tx.amount)))))
+            ...txns.map(t=>React.createElement('div',{key:t.id,className:'flex justify-between items-center text-slate-600 gap-3'},
+              React.createElement('span',{className:'truncate'},fmtDate(t.tx.transaction_date)+' · '+t.tx.description),
+              React.createElement('span',{className:'flex items-center gap-3 shrink-0'},React.createElement('span',{className:'font-medium'},gbp2(t.tx.amount)),React.createElement('button',{onClick:()=>decide(t,{confirmed:false}),disabled:busyId===t.id,className:'text-xs text-slate-400 hover:text-red-600'},'undo'))
+            ))
           )
         ))
       )
-    ):React.createElement('div',{className:'bg-slate-50 border border-slate-200 p-6 rounded-lg text-center'},
-      React.createElement('p',{className:'text-slate-600 mb-4'},'Connect your UK bank account to auto-populate spending data.'),
-      React.createElement('select',{value:selectedBank,onChange:e=>setSelectedBank(e.target.value),className:'border border-slate-300 rounded-lg px-4 py-2.5 text-sm text-slate-700 w-full max-w-sm mx-auto mb-3 block'},
-        React.createElement('option',{value:''},institutions.length?'Choose your bank…':'Loading banks…'),
-        institutions.map(b=>React.createElement('option',{key:b.id,value:b.id},b.name))
-      ),
-      React.createElement('button',{onClick:handleConnect,disabled:connecting||!selectedBank,className:'bg-navy-800 hover:bg-navy-900 disabled:opacity-50 text-white px-6 py-2.5 rounded-lg font-medium transition-colors'},connecting?'Connecting...':'Connect Bank'),
-      error?React.createElement('p',{className:'text-red-600 text-sm mt-3'},error):null
+    ):null,
+    !demoMode&&!obStatus?.connected&&React.createElement('div',{className:'bg-slate-50 border border-slate-200 rounded-lg p-4'},
+      React.createElement('button',{onClick:()=>setShowConnect(!showConnect),className:'text-sm font-medium text-slate-600 hover:text-slate-800 flex items-center gap-2'},(showConnect?'▾':'▸')+' Connect a bank directly (open banking)'),
+      showConnect&&React.createElement('div',{className:'mt-4 text-center'},
+        React.createElement('p',{className:'text-slate-500 text-sm mb-4'},'Parked: Enable Banking is coded but not configured. Until it is, use the statement import above.'),
+        React.createElement('select',{value:selectedBank,onChange:e=>setSelectedBank(e.target.value),className:'border border-slate-300 rounded-lg px-4 py-2.5 text-sm text-slate-700 w-full max-w-sm mx-auto mb-3 block bg-white'},
+          React.createElement('option',{value:''},institutions.length?'Choose your bank…':'Bank list unavailable'),
+          institutions.map(b=>React.createElement('option',{key:b.id,value:b.id},b.name))
+        ),
+        React.createElement('button',{onClick:handleConnect,disabled:connecting||!selectedBank,className:'bg-navy-800 hover:bg-navy-900 disabled:opacity-50 text-white px-6 py-2.5 rounded-lg font-medium transition-colors'},connecting?'Connecting...':'Connect Bank')
+      )
     )
   );
 }

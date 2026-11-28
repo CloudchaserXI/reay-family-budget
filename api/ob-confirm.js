@@ -13,7 +13,11 @@ export default async function handler(req, res) {
     const userId = await verifyUser(sb, req);
     if (!userId) return res.status(401).json({ error: 'Missing or invalid authorization token' });
 
-    const { mappingId, itemId, confirmed, ignored } = req.body || {};
+    // Accept both camelCase and snake_case (the page historically sent mapping_id).
+    const body = req.body || {};
+    const mappingId = body.mappingId ?? body.mapping_id;
+    const itemId = body.itemId !== undefined ? body.itemId : body.item_id;
+    const { confirmed, ignored } = body;
     if (!mappingId) return res.status(400).json({ error: 'mappingId required' });
 
     const { data: mapping } = await sb

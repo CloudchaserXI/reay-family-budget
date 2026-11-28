@@ -59,13 +59,14 @@ Monthly, five categories. Variance = budget − actual. Surplus = income − all
 - **Doggy Day Care £128.30** is identical to Charlie Hair's amount; the April figure was £100. Probably a copy-paste.
 - **Charlie Hair** sits under Variable (April had it under Pets); **Insurance** and **Vet Success** moved from Fixed to Pets. Fine if intended.
 - **Savings Transfer £800** disappeared and **Goals Funding** went from £400 to £2,000. Confirm the intended savings flow.
-- Months in the app only go up to **June 2026**, and **no actual spending has ever been entered**. The first useful job once the lines are agreed is to roll months forward to the current payday month.
+- **December 2026 is the first live month.** It runs from the November payday (Wed 25 Nov 2026) and will be filled from Halifax statement exports. The three older months in the app (Nov 2025, May 2026, June 2026) were test data with no spending recorded and are due to be removed.
 
 ## What's built vs. pending in the app
 
 - **Built and live:** login (Jarryd and Charlie only), dashboard, budget page (enter actuals per month, per-month budget overrides, locked lines), history, goals with priority grades, month rollover, ad-hoc income, AI savings-allocation suggestions, installable as a phone app.
-- **Code done, not switched on:** open banking via **Enable Banking** to pull **Halifax** transactions automatically (read-only) and AI matching of those transactions to budget lines. Waiting on Jarryd's Enable Banking signup and a few settings in Vercel. Several bugs in that path were fixed on 28 Nov 2026 but it has never run against a real bank.
-- **Planned next:** adding/editing budget lines in the app itself (today they can only be changed directly in the database), a descriptor → line mapping table that this chat's output can be loaded into, and an AI monthly review at month close ("utility costs trending up, review direct debits" is exactly the kind of note it should produce).
+- **Built 28 Nov 2026, first real use pending:** **Halifax statement import.** Jarryd exports a CSV from Halifax online banking and drops it into the Banking tab. Each line is matched to a budget line by Claude; clear matches are applied to the month's actual spend automatically, uncertain ones wait for a Confirm/Skip. Re-importing an overlapping export is safe (known lines are skipped). This is how actuals will be filled from now on, so bank descriptions you record here (e.g. `DD OCTOPUS ENERGY`) directly improve matching.
+- **Parked:** live open banking via **Enable Banking**. Two earlier providers failed on access; this one is coded but never activated. It can be revisited once the statement import has proven the matching flow.
+- **Planned next:** adding/editing budget lines in the app itself (today they can only be changed directly in the database), a descriptor → line rules table that this chat's output can be loaded into, and an AI monthly review at month close ("utility costs trending up, review direct debits" is exactly the kind of note it should produce).
 
 ## Most useful output from this chat
 

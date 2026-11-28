@@ -1,4 +1,5 @@
-import { appUrl, eb, createSupabase } from './_enablebanking.js';
+import { eb, createSupabase, monthIdFor } from './_enablebanking.js';
+import { categoriseTransactions } from './_categorise.js';
 
 // Pulls transactions from Enable Banking for every connected user, stores them,
 // triggers AI categorisation, and rolls confirmed amounts into month_actuals.
@@ -17,6 +18,10 @@ export default async function handler(req, res) {
     }
 
     const sb = await createSupabase();
+    const { data: months } = await sb
+      .from('budget_months')
+      .select('id, month_label, month_date, start_date')
+      .order('month_date', { ascending: true });
 
     let userIds = [];
     if (onDemandUserId) {
@@ -121,6 +126,8 @@ export default async function handler(req, res) {
         await sb.from('ob_connections').update({ status: 'expired' }).eq('user_id', userId);
       }
 
+      // Anything dated before the first budget month is pre-history: skip it.
+      allTransactions = allTransactions.filter((t) => monthIdFor(months, t.transaction_date));
       if (allTransactions.length === 0) continue;
 
       const { error: upsertError, data: savedTransactions } = await sb
@@ -156,29 +163,12 @@ export default async function handler(req, res) {
       if (unmappedTxs.length === 0) continue;
 
       const { data: items } = await sb.from('budget_items').select('id, name').eq('is_active', true);
-      const { data: months } = await sb
-        .from('budget_months')
-        .select('id, month_label, month_date, start_date')
-        .order('month_date', { ascending: true });
       if (!items?.length || !months?.length) continue;
 
-      // ob-categorise stores the mappings and rolls auto-confirmed ones into
-      // month_actuals itself, so nothing here touches actuals.
-      for (let i = 0; i < unmappedTxs.length; i += 20) {
-        const batch = unmappedTxs.slice(i, i + 20);
-        try {
-          const catResponse = await fetch(`${appUrl()}/api/ob-categorise`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ transactions: batch, items, months, userId }),
-          });
-          const catData = await catResponse.json();
-          if (catResponse.ok) totalCategorized += catData.autoConfirmed || 0;
-          else console.error('Categorise batch failed:', catData.error);
-        } catch (err) {
-          console.error('Error categorizing batch:', err.message);
-        }
-      }
+      // Stores the mappings and rolls auto-confirmed ones into month_actuals once.
+      const result = await categoriseTransactions(sb, { transactions: unmappedTxs, items, months, userId });
+      totalCategorized += result.autoConfirmed;
+      for (const e of result.errors) console.error('Categorise:', e);
     }
 
     res.json({ success: true, usersProcessed: userIds.length, totalPulled, totalCategorized });
