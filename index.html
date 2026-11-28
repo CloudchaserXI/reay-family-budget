@@ -907,7 +907,7 @@ function Privacy({onBack}){
   );
 }
 function Banking({d,session}){
-  const{items,categories,actuals,monthBudgets,obTransactions,obMappings,selectedMonth,months,refresh}=d;
+  const{items,categories,actuals,monthBudgets,obTransactions,obMappings,selectedMonth,months,refresh,patchMappings}=d;
   const[obStatus,setObStatus]=useState(null);const[connecting,setConnecting]=useState(false);const[error,setError]=useState('');const[demoMode,setDemoMode]=useState(false);const[institutions,setInstitutions]=useState([]);const[selectedBank,setSelectedBank]=useState('');const[showConnect,setShowConnect]=useState(false);
   const[importing,setImporting]=useState(false);const[importResult,setImportResult]=useState(null);const[importError,setImportError]=useState('');const[ignoreBefore,setIgnoreBefore]=useState('');const[assign,setAssign]=useState({});const[busyId,setBusyId]=useState(null);
   const demoMappings=[
@@ -966,14 +966,31 @@ function Banking({d,session}){
     catch(err){setImportError(err.message);}finally{setImporting(false);}
   };
   const unmatchedCount=obTransactions.filter(t=>!obMappings.some(m=>m.transaction_id===t.id)).length;
+  // Decisions update the list instantly; the full reload (actuals, income budgets) runs once the clicking pauses.
+  const refreshTimer=React.useRef(null);
+  const scheduleRefresh=()=>{if(refreshTimer.current)clearTimeout(refreshTimer.current);refreshTimer.current=setTimeout(()=>{refreshTimer.current=null;refresh();},2500);};
+  const postDecision=async(m,body)=>{
+    const res=await fetch('/api/ob-confirm',{method:'POST',headers:{Authorization:'Bearer '+session.access_token,'Content-Type':'application/json'},body:JSON.stringify({mappingId:m.id,...body})});
+    const data=await res.json();if(!res.ok)throw new Error(data.error||'Update failed');
+    if(patchMappings)patchMappings(prev=>prev.map(x=>x.id===m.id?{...x,confirmed:body.confirmed!==undefined?body.confirmed:x.confirmed,ignored:body.ignored!==undefined?body.ignored:x.ignored,item_id:body.itemId!==undefined?body.itemId:x.item_id}:x));
+  };
   const decide=async(m,body)=>{
     setBusyId(m.id);setError('');
-    try{
-      const res=await fetch('/api/ob-confirm',{method:'POST',headers:{Authorization:'Bearer '+session.access_token,'Content-Type':'application/json'},body:JSON.stringify({mappingId:m.id,...body})});
-      const data=await res.json();if(!res.ok)throw new Error(data.error||'Update failed');
-      await refresh();
-    }catch(err){setError(err.message);}
+    try{await postDecision(m,body);scheduleRefresh();}
+    catch(err){setError(err.message);}
     finally{setBusyId(null);}
+  };
+  const[busyGroup,setBusyGroup]=useState(null);
+  // Confirms every pending row in a suggestion group with its suggested line, a few at a time.
+  const confirmGroup=async(itemId,rows)=>{
+    const targets=rows.filter(m=>m.item_id&&!m.confirmed&&!m.ignored);if(!targets.length)return;
+    if(!confirm('Confirm all '+targets.length+' as "'+(items.find(i=>i.id==itemId)?.name||'')+'"?'))return;
+    setBusyGroup(itemId);setError('');
+    try{
+      for(let i=0;i<targets.length;i+=4){await Promise.all(targets.slice(i,i+4).map(m=>postDecision(m,{itemId:assign[m.id]!==undefined?assign[m.id]:m.item_id,confirmed:true,ignored:false})));}
+      scheduleRefresh();
+    }catch(err){setError(err.message);}
+    finally{setBusyGroup(null);}
   };
   const confirmMapping=m=>{const itemId=assign[m.id]!==undefined?assign[m.id]:m.item_id;if(!itemId){setError('Choose a budget line for "'+m.tx.description+'" before confirming.');return;}decide(m,{itemId,confirmed:true,ignored:false});};
   const skipMapping=m=>decide(m,{ignored:true,confirmed:false});
@@ -1060,7 +1077,7 @@ function Banking({d,session}){
       ),
       pendingMappings.length>0?React.createElement('div',{className:'bg-blue-50 border border-blue-200 p-4 rounded-lg'},React.createElement('p',{className:'text-blue-800 text-sm font-medium'},'📋 '+pendingMappings.length+' transaction'+(pendingMappings.length===1?'':'s')+' waiting for review. Pick a budget line where needed, then Confirm; Skip anything that is not spending (transfers between your own accounts, refunds). Every decision is remembered: the same payee is matched or skipped automatically next time.')):React.createElement('div',{className:'bg-slate-50 border border-slate-200 p-4 rounded-lg'},React.createElement('p',{className:'text-slate-600 text-sm'},txnsToUse.length?'All transactions confirmed.':'No transactions yet. Import a statement above.')),
       pendingMappings.length>0&&Object.entries(pendingByItem).map(([itemId,txns])=>React.createElement('div',{key:itemId,className:'bg-white border border-slate-200 rounded-lg overflow-hidden'},
-        React.createElement('div',{className:'bg-slate-50 px-4 py-3 border-b border-slate-200'},React.createElement('p',{className:'font-semibold text-slate-800'},itemId==='unmapped'?'Needs a budget line':'Suggested: '+(items.find(i=>i.id==itemId)?.name||'Unknown'))),
+        React.createElement('div',{className:'bg-slate-50 px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-3'},React.createElement('p',{className:'font-semibold text-slate-800'},(itemId==='unmapped'?'Needs a budget line':'Suggested: '+(items.find(i=>i.id==itemId)?.name||'Unknown'))+' ('+txns.length+')'),itemId!=='unmapped'&&txns.length>1&&React.createElement('button',{onClick:()=>confirmGroup(itemId,txns),disabled:busyGroup===itemId,className:'bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-3 py-1.5 rounded-lg text-xs font-medium'},busyGroup===itemId?'Confirming…':'✓ Confirm all '+txns.length)),
         React.createElement('div',{className:'divide-y divide-slate-100'},
           ...txns.map(m=>React.createElement('div',{key:m.id,className:'p-4'},
             React.createElement('div',{className:'flex justify-between items-start mb-3'},
@@ -1373,7 +1390,7 @@ function App(){
   if(authLoading)return React.createElement('div',{className:'min-h-screen flex flex-col items-center justify-center gap-4 bg-slate-100'},React.createElement(Spinner),React.createElement('p',{className:'text-slate-500 text-sm'},'Loading…'));
   if(!session)return React.createElement(Login);
 
-  const shared={categories,items,months,actuals,monthBudgets,adhocList,goals,selectedMonth,setSelectedMonth,refresh,obTransactions,obMappings,debts,plans,oneoffs};
+  const shared={categories,items,months,actuals,monthBudgets,adhocList,goals,selectedMonth,setSelectedMonth,refresh,obTransactions,obMappings,debts,plans,oneoffs,patchMappings:fn=>setObMappings(prev=>fn(prev))};
 
   if(loading)return React.createElement('div',{className:'min-h-screen flex flex-col items-center justify-center gap-4 bg-slate-100'},
     React.createElement(Spinner),React.createElement('p',{className:'text-slate-600 font-medium'},'Loading Reay Family Budget…')
