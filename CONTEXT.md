@@ -1,7 +1,7 @@
 # Reay Family Budget — Project Context
 
-> Created via Claude Cowork mode · Last updated: 27 April 2026  
-> Pick this up in VSCode and continue from here.
+> Created via Claude Cowork mode on 27 April 2026 · Schema section refreshed 28 November 2026  
+> Live status and backlog live in `HANDOFF.md`.
 
 ---
 
@@ -16,34 +16,11 @@ A family budget tracking web app for the Reay family. It started as an Excel wor
 
 ---
 
-## Current State (27 April 2026)
+## Current State
 
-### What's deployed at reay-family-budget.vercel.app
+**Read `HANDOFF.md` for the live status, what was verified when, and the prioritised backlog.** This file is the stable background: stack, schema, how to run it. It was first written on 27 April 2026 and the schema section below was brought up to date on 28 November 2026.
 
-All Phase 1 features are complete and live. Phase 2 (AI Savings Panel) code is written and deployed, but **the app is currently rendering blank** — the page shows raw `\n` sequences instead of the UI. This is a known issue being actively debugged (see below).
-
-### Known Issue: index.html blank page bug
-
-**Symptom:** The deployed app at reay-family-budget.vercel.app shows `\n\n\n \n \n...` instead of the UI.
-
-**Root cause:** `index.html` has a non-standard format inherited from how it was built — the JavaScript inside `<script type="module">` uses literal `\n` (two-character backslash-n) as line separators instead of actual newlines, and HTML attributes use `\"` (backslash-quote) instead of `"`. Browsers accept this quirk for the original minified code, but the new Privacy and AISavingsPanel components introduced a real newline inside a string literal (`.join('\n')` where `\n` was an actual newline, not the two-char escape) which broke JavaScript parsing.
-
-**Status:** The file has been rebuilt from the clean Vercel base with all new components written to use the same `\n` two-char format. Awaiting deployment verification.
-
-**Recommended fix in VSCode:** Rewrite `index.html` from scratch as a properly formatted file with real newlines and standard HTML — the codebase is small enough for a clean rewrite. See `FEATURES.md` for the full feature spec and the existing `index.html` for all component logic (it's all there, just badly formatted). Alternatively, deploy the current file and check if the rebuild fixed the blank page.
-
-### Files changed since last stable deployment
-
-- `index.html` — Added: Privacy component, AISavingsPanel component, footer Privacy link, privacy router entry, AISavingsPanel in Goals page
-- `api/ai-savings.js` — New: Vercel serverless function proxying Anthropic API (keeps key server-side)
-- `vercel.json` — Reverted to simple SPA rewrite (API routes take priority automatically in Vercel)
-- `manifest.json` — PWA manifest (Maverick, dark navy theme)
-- `sw.js` — Service worker (cache-first, Supabase bypassed)
-- `icons/` — Five PNG icon sizes (16, 32, 180, 192, 512px) from Top Gun military badge SVG
-
-### Environment variables needed in Vercel
-
-- `ANTHROPIC_API_KEY` — Required for the AI Savings Panel (`/api/ai-savings`). Add in Vercel dashboard → Settings → Environment Variables. Not yet added.
+In short: the app is deployed and working at https://reay-family-budget.vercel.app (login, dashboard, budget entry, history, goals, AI savings panel). Open banking code is deployed but switched off until Enable Banking credentials exist. The earlier "blank page" bug described in old versions of this file is fixed and gone.
 
 ---
 
@@ -115,8 +92,9 @@ Individual line items (e.g. Mortgage, Energy, Spotify).
 | budget_amount | numeric(10,2) | Monthly budget |
 | sort_order | int | |
 | is_active | bool | |
+| is_locked | bool | Locked lines (salaries, Other Income, Goals Funding) cannot be edited in the UI |
 
-**Current items (seeded from Excel):**
+**Items as seeded from Excel in April 2026 (the live list has since changed; see `DESKTOP_CONTEXT.md` for the current one):**
 - **Income:** Salary 1 (£4,200), Salary 2 (£4,350), Other Income (£0) → Total: £8,550/mo
 - **Fixed (21 items):** Mortgage £2,200, Energy £162, Nursery £1,122, Cars £651, Kitchen £426.42, Council Tax £334, EE £91, Car Parking £90, Water £66, Home Insurance £72.74, Life Insurance £43.75, Happy Tiddlers £53.72, Sport £55, Vet Success £16.50, TV License £15, Pet Insurance £35, Sky Mobile £5, Internet £34, Prime £12, Spotify £20, Tech Pack £15 → Total: ~£5,129/mo
 - **Variable (5 items):** Food £600, Travel £600, Petrol £100, Doggy Day Care £100, Cleaner £70 → Total: £1,470/mo
@@ -176,6 +154,12 @@ Both views use `COALESCE(month_budgets.budget_amount, budget_items.budget_amount
 
 ---
 
+#### Open banking tables (added April–June 2026)
+
+- `ob_connections` — one row per user: `institution_id`, `status` (pending / connected / expired), `session_id`, `authorization_id`, `account_ids[]`, `consent_expiry`, `last_pull_at`. Legacy columns `access_token`, `refresh_token`, `requisition_id`, `token_expiry` are unused by Enable Banking.
+- `ob_transactions` — pulled transactions: `provider_transaction_id` (unique with `user_id`), `account_id`, `transaction_date`, `description`, `amount` (debits negative), `currency`.
+- `ob_transaction_mappings` — one per transaction: `item_id`, `month_id`, `confidence`, `source` (ai / manual), `confirmed`, `ignored`. Confirmed, non-ignored mappings are what feed `month_actuals`.
+
 #### `budget_goals`
 Savings goals.
 | Column | Type | Notes |
@@ -188,6 +172,7 @@ Savings goals.
 | emoji | text | e.g. "✈️" |
 | is_active | bool | |
 | sort_order | int | |
+| priority | int | 1 Must · 2 Should · 3 Could · 4 Nice to have |
 
 **Seeded goals:** Emergency Fund £10k, Family Holiday £5k (Aug 2026), Home Improvement £8k, New Car £15k
 

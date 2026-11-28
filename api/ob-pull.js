@@ -134,77 +134,51 @@ export default async function handler(req, res) {
       }
       totalPulled += savedTransactions?.length || 0;
 
+      // Bank side is done: move the pull window forward even if categorisation fails.
+      await sb
+        .from('ob_connections')
+        .update({ last_pull_at: new Date().toISOString() })
+        .eq('user_id', userId);
+
       // Find transactions that have no mapping yet, ready for AI categorisation.
-      const { data: unmappedTxs } = await sb
+      // (PostgREST filters cannot take a sub-select, so diff the two id sets here.)
+      const { data: mappedRows } = await sb
+        .from('ob_transaction_mappings')
+        .select('transaction_id')
+        .eq('user_id', userId);
+      const mappedIds = new Set((mappedRows || []).map((r) => r.transaction_id));
+      const { data: userTxs } = await sb
         .from('ob_transactions')
         .select('id, description, amount, currency, transaction_date')
         .eq('user_id', userId)
-        .not('id', 'in', `(select transaction_id from ob_transaction_mappings where user_id='${userId}')`);
+        .order('transaction_date', { ascending: true });
+      const unmappedTxs = (userTxs || []).filter((t) => !mappedIds.has(t.id));
+      if (unmappedTxs.length === 0) continue;
 
-      if (!unmappedTxs || unmappedTxs.length === 0) continue;
-
-      const { data: items } = await sb.from('budget_items').select('id, name');
-      const { data: currentMonth } = await sb
+      const { data: items } = await sb.from('budget_items').select('id, name').eq('is_active', true);
+      const { data: months } = await sb
         .from('budget_months')
-        .select('*')
-        .order('month_date', { ascending: false })
-        .limit(1)
-        .single();
+        .select('id, month_label, month_date, start_date')
+        .order('month_date', { ascending: true });
+      if (!items?.length || !months?.length) continue;
 
-      if (!currentMonth || !items) continue;
-
+      // ob-categorise stores the mappings and rolls auto-confirmed ones into
+      // month_actuals itself, so nothing here touches actuals.
       for (let i = 0; i < unmappedTxs.length; i += 20) {
         const batch = unmappedTxs.slice(i, i + 20);
         try {
           const catResponse = await fetch(`${appUrl()}/api/ob-categorise`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ transactions: batch, items, userId, month: currentMonth }),
+            body: JSON.stringify({ transactions: batch, items, months, userId }),
           });
           const catData = await catResponse.json();
           if (catResponse.ok) totalCategorized += catData.autoConfirmed || 0;
+          else console.error('Categorise batch failed:', catData.error);
         } catch (err) {
           console.error('Error categorizing batch:', err.message);
         }
       }
-
-      // Roll confirmed (auto or manual) mappings into the monthly actuals.
-      const { data: confirmedMappings } = await sb
-        .from('ob_transaction_mappings')
-        .select('transaction_id, item_id, month_id')
-        .eq('user_id', userId)
-        .eq('confirmed', true)
-        .is('ignored', false);
-
-      for (const mapping of confirmedMappings || []) {
-        if (!mapping.item_id) continue;
-        const { data: transaction } = await sb
-          .from('ob_transactions')
-          .select('amount')
-          .eq('id', mapping.transaction_id)
-          .single();
-        if (!transaction) continue;
-
-        const amount = Math.abs(transaction.amount);
-        const { data: existing } = await sb
-          .from('month_actuals')
-          .select('amount')
-          .eq('month_id', mapping.month_id)
-          .eq('item_id', mapping.item_id)
-          .single();
-
-        await sb.from('month_actuals').upsert({
-          month_id: mapping.month_id,
-          item_id: mapping.item_id,
-          amount: (existing?.amount || 0) + amount,
-          updated_at: new Date().toISOString(),
-        });
-      }
-
-      await sb
-        .from('ob_connections')
-        .update({ last_pull_at: new Date().toISOString() })
-        .eq('user_id', userId);
     }
 
     res.json({ success: true, usersProcessed: userIds.length, totalPulled, totalCategorized });

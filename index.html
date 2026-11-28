@@ -70,7 +70,9 @@ function closestWorkingDay25(year,month){
   else if(dow===0)d.setDate(26);
   return d;
 }
-function toISO(d){return d.toISOString().slice(0,10)}
+// Local-date ISO string. toISOString() converts to UTC first, which in BST shifted
+// midnight local dates back a day (June 2026 was stored as 2026-05-31).
+function toISO(d){const p=n=>String(n).padStart(2,'0');return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}`}
 
 // ── Primitives ────────────────────────────────────────────────────────────────
 function Spinner({sm}){

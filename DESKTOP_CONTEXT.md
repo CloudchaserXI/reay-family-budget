@@ -1,14 +1,14 @@
 # Reay Family Budget — Context for Debit Order / Utility Management
 
-> Read live by the Home project in Claude Desktop from `E:\Vaab Coding\Budget Tool\DESKTOP_CONTEXT.md`. Updated by Claude Code alongside code changes.
-> Source of truth for the app itself: the `Budget Tool` repo (VS Code / Claude Code). Last refreshed: 19 Nov 2026.
-> Budget figures below were seeded in April 2026 and may be out of date. Treat them as a baseline, not current fact.
+> Read live by the Home project in Claude Desktop from `D:\Vaab Coding\Budget Tool\DESKTOP_CONTEXT.md`. Updated by Claude Code alongside code changes.
+> Source of truth for the app itself: the `Budget Tool` repo (VS Code / Claude Code). Last refreshed: 28 Nov 2026.
+> The budget lines below were read straight from the live database on 28 Nov 2026. They differ a lot from the April 2026 seed and contain some entries that look wrong (flagged at the end). Treat them as "what the app currently holds", not as an agreed plan.
 
 ---
 
 ## Why this exists
 
-Jarryd is tracking utilities and debit orders (UK direct debits / standing orders) in this chat. In parallel there is a **family budget web app** (paused, but will resume) at https://reay-family-budget.vercel.app.
+Jarryd is tracking utilities and debit orders (UK direct debits / standing orders) in this chat. In parallel there is a **family budget web app** at https://reay-family-budget.vercel.app. Work on the app resumed on 28 Nov 2026.
 
 The goal of the budget app: **one place that shows what the Reay household plans to spend each month, what it actually spent, and how much is left over to put towards savings goals.** Over time it should fill in actual spending from the bank and use AI to suggest savings allocations and write a monthly review.
 
@@ -18,53 +18,63 @@ Anything you work out here about debit orders feeds straight into that. Please k
 - **Record amount changes with dates.** Price rises (energy, broadband, insurance renewals, council tax in April) change that line's budget from a given month onwards. The app supports per-month budget overrides, so "from Dec 2026, Energy = £185" is the useful form.
 - **Flag cancellations, duplicates and forgotten subscriptions.** Money freed up goes to the surplus, which pays for savings goals.
 - **Record the payment day and the account** for each debit order. The budget month runs payday to payday (about the 25th, adjusted to the nearest working day), not 1st to 31st, so a payment on the 24th falls in the *previous* budget month.
-- **Use the bank's description for each payment** (e.g. `DD OCTOPUS ENERGY`). Later these will be matched automatically from bank transactions to budget lines, and a list of descriptor → line item mappings will save that work.
+- **Use the bank's description for each payment** (e.g. `DD OCTOPUS ENERGY`). These will be matched automatically from Halifax transactions to budget lines once open banking is switched on, and a list of descriptor → line item mappings will save that work.
 
 ## How the budget is structured
 
 Monthly, five categories. Variance = budget − actual. Surplus = income − all outgoings.
 
-**Income** (~£8,550/mo): Salary 1 £4,200 · Salary 2 £4,350 · Other Income · plus one-off ad-hoc income entries (bonuses etc.)
+**Income** (£8,550/mo): Jarryd £4,200 · Charlie £4,350 · Other Income £0 · plus one-off ad-hoc income entries (bonuses etc.)
 
-**Fixed** (~£5,129/mo). Most debit orders belong here:
+**Fixed** (£5,866.53/mo). Most debit orders belong here:
 | Item | Budget | Item | Budget |
 |---|---|---|---|
-| Mortgage | £2,200 | Home Insurance | £72.74 |
-| Nursery | £1,122 | Water | £66 |
-| Cars | £651 | Sport | £55 |
-| Kitchen | £426.42 | Happy Tiddlers | £53.72 |
-| Council Tax | £334 | Life Insurance | £43.75 |
-| Energy | £162 | Pet Insurance | £35 |
-| EE | £91 | Internet | £34 |
-| Car Parking | £90 | Spotify | £20 |
-| Vet Success | £16.50 | TV License | £15 |
-| Tech Pack | £15 | Prime | £12 |
-| Sky Mobile | £5 | | |
+| Mortgage | £2,200 | Car Insurance | £85.23 |
+| Nursery | £1,122 | Home Insurance | £72.74 |
+| Vauxhall | £651 | Water | £66 |
+| Kitchen | £426.42 | Sport | £55 |
+| Council Tax | £334 | Happy Tiddlers | £53.72 |
+| VW | £175 | Sky TV | £48 |
+| Energy | £162 | Life Insurance | £43.75 |
+| EE | £91 | Car Service Plan | £38.88 |
+| Car Parking | £90 | Internet | £34 |
+| Rugby Tots | £30 | Spotify | £20 |
+| TV License | £15 | Tech Pack | £15 |
+| Postcode Lottery | £12.50 | Prime | £12 |
+| Graeme Netflix | £8.29 | Sky Mobile | £5 |
 
-**Variable** (~£1,470/mo): Food £600 · Travel £600 · Petrol £100 · Doggy Day Care £100 · Cleaner £70
+**Variable** (£5,248.30/mo): Credit Card Payments £3,500 · Food £600 · Travel £600 · Food Extras £150 · Charlie Hair £128.30 · Petrol £100 · Lunches at work £100 · Cleaner £70
 
-**Pets** (~£260.80/mo): Charlie Hair £128.30 · Leia Food £100 · Leia Groom £32.50
+**Pets** (£312.30/mo): Doggy Day Care £128.30 · Leia Food £100 · Insurance £35 · Leia Groom £32.50 · Vet Success £16.50
 
-**Savings** (~£1,200/mo): Savings Transfer £800 · Goals Funding £400 · Investments £0
+**Savings** (£2,100/mo): Goals Funding £2,000 · Mav Investment £100 · Investments £0
 
-**Baseline: ~£8,060 outgoings, ~£490 surplus per month.**
+**As stored: £13,527 outgoings against £8,550 income, a shortfall of about £4,977 a month.** That cannot be the real plan, which is why the lines need a review (see "Things that look wrong" below).
 
-**Savings goals** (graded Must / Should / Could / Nice to have): Emergency Fund £10k · Family Holiday £5k · Home Improvement £8k · New Car £15k. In a tight month (e.g. higher utility bills), "Must" goals stay fully funded and lower grades are scaled back. Utility cost changes therefore affect goal progress directly.
+**Savings goals** (graded Must / Should / Could / Nice to have): Emergency Fund £20k (Must, target Apr 2027) · Family Holiday £5k (Should, Jan 2027) · Home Improvement £5k (Could, Nov 2026) · Golf Sim £6.5k (Nice to have, Jun 2028). All currently at £0 saved. In a tight month "Must" goals stay fully funded and lower grades are scaled back, so utility cost changes affect goal progress directly.
+
+## Things that look wrong in the stored budget (please help resolve)
+
+- **Credit Card Payments £3,500** under Variable almost certainly double counts card spending that is also itemised (Food, Travel, Petrol, subscriptions paid by card). Decide: is the card line the spend, or are the itemised lines the spend?
+- **Doggy Day Care £128.30** is identical to Charlie Hair's amount; the April figure was £100. Probably a copy-paste.
+- **Charlie Hair** sits under Variable (April had it under Pets); **Insurance** and **Vet Success** moved from Fixed to Pets. Fine if intended.
+- **Savings Transfer £800** disappeared and **Goals Funding** went from £400 to £2,000. Confirm the intended savings flow.
+- Months in the app only go up to **June 2026**, and **no actual spending has ever been entered**. The first useful job once the lines are agreed is to roll months forward to the current payday month.
 
 ## What's built vs. pending in the app
 
-- **Built:** login, dashboard, budget page (enter actuals per month), history, goals with priority grades, month rollover, per-month budget overrides, ad-hoc income, installable as a phone app.
-- **Code done, not switched on:** open banking via **Enable Banking** to pull **Halifax** transactions automatically (read-only). Waiting on account signup and setup. AI savings suggestions are waiting on an API key.
-- **Planned:** AI matching of bank transactions to budget lines, an AI monthly review at month close ("utility costs trending up, review direct debits" is exactly the kind of note it should produce), and adding/editing budget lines in the UI (currently they can only be changed directly in the database).
+- **Built and live:** login (Jarryd and Charlie only), dashboard, budget page (enter actuals per month, per-month budget overrides, locked lines), history, goals with priority grades, month rollover, ad-hoc income, AI savings-allocation suggestions, installable as a phone app.
+- **Code done, not switched on:** open banking via **Enable Banking** to pull **Halifax** transactions automatically (read-only) and AI matching of those transactions to budget lines. Waiting on Jarryd's Enable Banking signup and a few settings in Vercel. Several bugs in that path were fixed on 28 Nov 2026 but it has never run against a real bank.
+- **Planned next:** adding/editing budget lines in the app itself (today they can only be changed directly in the database), a descriptor → line mapping table that this chat's output can be loaded into, and an AI monthly review at month close ("utility costs trending up, review direct debits" is exactly the kind of note it should produce).
 
 ## Most useful output from this chat
 
-A running table that can be dropped into the budget app when work resumes:
+A running table that can be dropped into the budget app:
 
 | Payee / bank description | Budget line item | Category | Amount | Frequency | Payment day | Account | Effective from | Notes (contract end, renewal, price change) |
 |---|---|---|---|---|---|---|---|---|
 
-Also keep a short list of **changes to the budget**: new lines needed, lines to retire, and amounts to update, each with the month it takes effect.
+Also keep a short list of **changes to the budget**: new lines needed, lines to retire, and amounts to update, each with the month it takes effect. Answers to the "things that look wrong" questions above are the most valuable thing to send back first.
 
 ---
 

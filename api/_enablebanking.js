@@ -6,12 +6,12 @@ import crypto from 'crypto';
 
 export const EB_BASE = 'https://api.enablebanking.com';
 
-// The public app URL, used to build the OAuth redirect back to /api/ob-callback.
+// The public app URL, used for the OAuth redirect back to /api/ob-callback and
+// for server-to-server calls between our own API routes. Deliberately NOT
+// VERCEL_URL: that is the per-deployment URL, which sits behind Vercel
+// Authentication and never matches the redirect URL registered at Enable Banking.
 export function appUrl() {
-  return (
-    process.env.APP_URL ||
-    (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : 'https://reay-family-budget.vercel.app')
-  );
+  return process.env.APP_URL || 'https://reay-family-budget.vercel.app';
 }
 
 function base64url(input) {
@@ -71,4 +71,52 @@ export function createSupabase() {
   return import('@supabase/supabase-js').then(({ createClient }) =>
     createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY)
   );
+}
+
+// Resolves the calling user from a Supabase access token in the Authorization
+// header. Verifies the JWT against Supabase Auth (rather than just decoding it)
+// so a forged token cannot act as another user. Returns the user id or null.
+export async function verifyUser(sb, req) {
+  const header = req.headers.authorization || '';
+  if (!header.startsWith('Bearer ')) return null;
+  const { data, error } = await sb.auth.getUser(header.slice(7));
+  if (error || !data?.user?.id) return null;
+  return data.user.id;
+}
+
+// Adds `delta` (negative to remove) to the actual spend for one budget line in
+// one month. month_actuals is keyed on (month_id, item_id) with `actual_amount`.
+export async function adjustActual(sb, monthId, itemId, delta) {
+  if (!monthId || !itemId || !delta) return;
+  const { data: existing } = await sb
+    .from('month_actuals')
+    .select('actual_amount')
+    .eq('month_id', monthId)
+    .eq('item_id', itemId)
+    .maybeSingle();
+  const current = parseFloat(existing?.actual_amount) || 0;
+  const { error } = await sb
+    .from('month_actuals')
+    .upsert(
+      { month_id: monthId, item_id: itemId, actual_amount: Math.max(0, current + delta) },
+      { onConflict: 'month_id,item_id' }
+    );
+  if (error) throw error;
+}
+
+// Picks the budget month a transaction date falls in. Budget months run payday
+// to payday (start_date, about the 25th), so a payment on the 24th belongs to
+// the previous month. `months` must be sorted ascending by month_date. Falls
+// back to the latest month when the date is unknown or before the first month.
+export function monthIdFor(months, dateStr) {
+  if (!months?.length) return null;
+  const t = dateStr ? new Date(dateStr + 'T00:00:00Z').getTime() : NaN;
+  if (Number.isNaN(t)) return months[months.length - 1].id;
+  let chosen = null;
+  for (const m of months) {
+    const start = new Date((m.start_date || m.month_date) + 'T00:00:00Z').getTime();
+    if (start <= t) chosen = m;
+    else break;
+  }
+  return (chosen || months[months.length - 1]).id;
 }
