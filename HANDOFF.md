@@ -71,7 +71,7 @@ Expect `200`. Open it in the browser pane and you should see the Reay Family log
 
 ## 3. Action needed from Jarryd (Claude cannot do these)
 
-1. **Rotate the Supabase database password now.** Until 28 Nov 2026 the repo contained `api/migrate-lock-items.js` with the Postgres password hard-coded in a connection string, and the GitHub repo is **public**. The file is deleted on `master`, but the password is still in git history (commit `aab9aa5`) and must be treated as compromised. Supabase dashboard → Project Settings → Database → Reset database password. Nothing in the app uses that password directly (the app uses the anon key client-side and the service-role key in `api/`), so rotating breaks nothing.
+1. ~~Rotate the Supabase database password~~ **Done 28 Nov 2026.** (The old password had been committed in `api/migrate-lock-items.js`, since deleted; the repo is public, so the old value is burned and the reset was the fix.)
 2. **Push `master`.** Five commits (three older doc commits plus the 28 Nov fixes) are local only until pushed; Vercel deploys on push.
 3. **Decide the bank-data route** (section 0, point 3): CSV import first, or activate Enable Banking.
 4. **Decide on the budget data** (section 6). That is a household decision, not a code fix.
@@ -105,7 +105,7 @@ Still unverified by design: `api/ob-auth-url.js` and `api/ob-callback.js` are un
 Each item has a "done when" so the next session can pick one and finish it.
 
 **P0 — hygiene (each under an hour)**
-- [ ] Rotate DB password (Jarryd, section 3). Done when: Supabase shows a new password set date and the app still loads data.
+- [x] Rotate DB password. Done 28 Nov 2026.
 - [ ] Push `master`, then log in and click through Dashboard → Budget → History → Goals → Banking on the live site. Done when: no console errors and entering one actual on the Budget page persists after reload. (Claude drives the browser pane; Jarryd types the password.)
 - [ ] Add real current months. The latest month in the DB is June 2026. "Add month" rolls forward one month at a time, freezing the previous month's budgets into `month_budgets`. Done when: months up to the current payday month exist with correct `month_date` (1st of month) and `start_date` (nearest working day to the 25th).
 
