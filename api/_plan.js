@@ -181,20 +181,22 @@ export async function gatherPlanInput(sb, monthId) {
     };
   };
 
-  // Emergency cover: a month of essentials = fixed expected + essential-flagged lines (target, else prior-month actual).
+  // Emergency cover: a month of essentials = the lines the household would keep paying if one of them lost a job
+  // (is_essential; Fixed lines default on), each at what it actually cost.
   const essentials = (() => {
     const kind = (it) => { const n = (catName(it.category_id) || '').toLowerCase(); return n === 'income' ? 'income' : n.startsWith('fixed') ? 'fixed' : (n.includes('saving') || n.includes('debt')) ? 'commit' : 'variable'; };
     let total = 0; const parts = [];
     for (const it of items || []) {
-      const k = kind(it); if (k === 'income') continue;
+      const k = kind(it); if (k === 'income' || !it.is_essential) continue;
       const std = money(it.budget_amount);
       if (k === 'fixed') {
         // What actually went out in the last full month; a line that did not go out does not count.
         const paid = priorMonth ? (actuals || []).find((a) => a.month_id === priorMonth.id && a.item_id === it.id) : null;
-        total += priorMonth ? money(paid?.actual_amount) : std;
+        const amt = priorMonth ? money(paid?.actual_amount) : std;
+        total += amt; parts.push({ line: it.name, monthly: amt });
         continue;
       }
-      if (it.is_essential) {
+      {
         const prior = priorMonth ? (actuals || []).find((a) => a.month_id === priorMonth.id && a.item_id === it.id) : null;
         const amt = std > 0 ? std : money(prior?.actual_amount);
         total += amt; parts.push({ line: it.name, monthly: amt });

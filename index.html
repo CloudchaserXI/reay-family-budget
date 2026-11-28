@@ -186,8 +186,9 @@ function computeMonth(d,month){
   m.left=m.available-m.variableActual;
   return m;
 }
-// What a month costs to live: every Fixed line's expected amount plus the lines flagged essential
-// (target if set, else the average of the months with a recorded actual, excluding the one in progress).
+// What a month costs to live if one of us lost a job: the lines ticked "essential" (Fixed lines are ticked
+// by default). Each line's figure: Fixed = what it actually paid in the last full month (or its expected amount
+// before any full month); others = target if set, else the average of recorded actuals.
 function essentialsPerMonth(d,currentMonth){
   const{categories,items,actuals,months=[]}=d;
   const kind=item=>categoryKind(categories.find(c=>c.id===item.category_id)?.name);
@@ -195,15 +196,12 @@ function essentialsPerMonth(d,currentMonth){
   const closed=closedMonths.map(m=>m.id);
   const lastClosed=closedMonths.length?closedMonths[closedMonths.length-1].id:null;
   const avgActual=item=>{const rows=actuals.filter(a=>a.item_id===item.id&&closed.includes(a.month_id)&&parseFloat(a.actual_amount)>0);return rows.length?rows.reduce((s,a)=>s+parseFloat(a.actual_amount),0)/rows.length:0;};
-  let total=0;const lines=[];
-  for(const it of items){const k=kind(it);if(k==='income')continue;const std=parseFloat(it.budget_amount)||0;
-    if(k==='fixed'){
-      // What actually went out in the last full month; a line that did not go out does not count. Before any full month, the expected amount.
-      const paid=lastClosed?actuals.find(a=>a.item_id===it.id&&a.month_id===lastClosed):null;
-      const amt=lastClosed?(paid?parseFloat(paid.actual_amount)||0:0):std;
-      if(amt>0){total+=amt;lines.push({name:it.name,amount:amt,why:lastClosed?'paid last month':'expected'});}
-    }
-    else if(it.is_essential){const amt=std>0?std:avgActual(it);total+=amt;lines.push({name:it.name,amount:amt,why:std>0?'target':'average'});}}
+  const lines=[];
+  for(const it of items){const k=kind(it);if(k==='income')continue;const std=parseFloat(it.budget_amount)||0;let amount,why;
+    if(k==='fixed'){const paid=lastClosed?actuals.find(a=>a.item_id===it.id&&a.month_id===lastClosed):null;amount=lastClosed?(paid?parseFloat(paid.actual_amount)||0:0):std;why=lastClosed?(paid?'paid last month':'did not go out last month'):'expected';}
+    else{amount=std>0?std:avgActual(it);why=std>0?'target':(amount>0?'average so far':'no figure yet');}
+    lines.push({id:it.id,name:it.name,kind:k,category:categories.find(c=>c.id===it.category_id)?.name||'',amount:Math.round(amount*100)/100,why,essential:!!it.is_essential});}
+  const total=lines.filter(l=>l.essential).reduce((s,l)=>s+l.amount,0);
   return{total:Math.round(total*100)/100,lines};
 }
 // Emergency fund tiers: 3 months first, then 6, then 12.
@@ -538,7 +536,7 @@ function Budget({d,session}){
   const retireItem=item=>{if(!confirm('Retire "'+item.name+'"? It disappears from the budget from now on; past months keep their figures.'))return;run(async()=>{const{error}=await sb.from('budget_items').update({is_active:false}).eq('id',item.id);if(error)throw error;});};
   const moveToCategory=(item,catId)=>run(async()=>{const n=items.filter(i=>i.category_id===catId).length;const{error}=await sb.from('budget_items').update({category_id:catId,sort_order:n+1}).eq('id',item.id);if(error)throw error;});
   const moveItem=(item,dir)=>run(async()=>{const sibs=items.filter(i=>i.category_id===item.category_id);const idx=sibs.indexOf(item);const j=idx+dir;if(idx<0||j<0||j>=sibs.length)return;const order=[...sibs];order.splice(idx,1);order.splice(j,0,item);for(let k=0;k<order.length;k++){if(order[k].sort_order!==k+1){const{error}=await sb.from('budget_items').update({sort_order:k+1}).eq('id',order[k].id);if(error)throw error;}}});
-  const addItem=catId=>run(async()=>{if(!newItemName.trim())return;const existing=items.filter(i=>i.category_id===catId);const{data:newItem,error}=await sb.from('budget_items').insert({category_id:catId,name:newItemName.trim(),budget_amount:parseFloat(newItemAmt)||0,sort_order:existing.length+1,is_active:true}).select().single();if(error)throw error;if(mid)await sb.from('month_budgets').insert({month_id:mid,item_id:newItem.id,budget_amount:parseFloat(newItemAmt)||0});setNewItemName('');setNewItemAmt('');setAddingTo(null);});
+  const addItem=catId=>run(async()=>{if(!newItemName.trim())return;const existing=items.filter(i=>i.category_id===catId);const{data:newItem,error}=await sb.from('budget_items').insert({category_id:catId,name:newItemName.trim(),budget_amount:parseFloat(newItemAmt)||0,sort_order:existing.length+1,is_active:true,is_essential:catKind(categories.find(c=>c.id===catId))==='fixed'}).select().single();if(error)throw error;if(mid)await sb.from('month_budgets').insert({month_id:mid,item_id:newItem.id,budget_amount:parseFloat(newItemAmt)||0});setNewItemName('');setNewItemAmt('');setAddingTo(null);});
   const saveAdhoc=()=>run(async()=>{if(!mid||!adhocDesc.trim())return;const{error}=await sb.from('month_adhoc_income').insert({month_id:mid,description:adhocDesc.trim(),amount:parseFloat(adhocAmt)||0});if(error)throw error;setAdhocDesc('');setAdhocAmt('');setShowAddAdhoc(false);});
   const deleteAdhoc=id=>run(async()=>{await sb.from('month_adhoc_income').delete().eq('id',id);});
   const undoTx=async x=>{
@@ -661,7 +659,7 @@ function Budget({d,session}){
                   (editMode&&!item.is_locked)?React.createElement('div',{className:'text-sm text-slate-700 font-medium cursor-pointer hover:text-slate-900 hover:bg-slate-100 px-2 py-1 rounded truncate',title:'Click to rename',onClick:()=>{setEditNameKey(item.id);setEditVal(item.name);}},item.name):React.createElement('div',{className:'text-sm text-slate-700 font-medium px-2 py-1 rounded truncate'},item.name),
                   overridden&&React.createElement('span',{title:'This month '+gbp2(ov.budget_amount)+' · standing '+gbp2(item.budget_amount),className:'text-[9px] text-ember-500'},'●'),
                   editMode&&React.createElement('select',{value:item.category_id,onChange:e=>moveToCategory(item,parseInt(e.target.value,10)),title:'Move to another category',className:'ml-1 text-[10px] border border-slate-200 rounded px-1 py-0.5 text-slate-500 bg-white'},...categories.map(c=>React.createElement('option',{key:c.id,value:c.id},c.name))),
-                  editMode&&ik!=='income'&&ik!=='fixed'&&React.createElement('label',{className:'ml-1 text-[10px] text-slate-400 flex items-center gap-1 cursor-pointer',title:'Counts towards a month of essentials (the emergency fund target)'},React.createElement('input',{type:'checkbox',checked:!!item.is_essential,onChange:e=>run(async()=>{const{error}=await sb.from('budget_items').update({is_essential:e.target.checked}).eq('id',item.id);if(error)throw error;}),className:'h-3 w-3'}),'essential')
+                  editMode&&ik!=='income'&&React.createElement('label',{className:'ml-1 text-[10px] text-slate-400 flex items-center gap-1 cursor-pointer',title:'We would keep paying this if one of us lost a job (counts towards the emergency fund target)'},React.createElement('input',{type:'checkbox',checked:!!item.is_essential,onChange:e=>run(async()=>{const{error}=await sb.from('budget_items').update({is_essential:e.target.checked}).eq('id',item.id);if(error)throw error;}),className:'h-3 w-3'}),'essential')
                 ),
                 mid
                   ?isEditB
@@ -878,7 +876,7 @@ function AISavingsPanel({d}){
 function Goals({d}){
   const{goals,refresh}=d;
   const latestMonthG=(d.months||[]).length?d.months[d.months.length-1]:null;
-  const ess=essentialsPerMonth(d,latestMonthG).total;
+  const essAll=essentialsPerMonth(d,latestMonthG);const ess=essAll.total;const essLines=essAll.lines;
   const[showNew,setShowNew]=useState(false);
   const[editingId,setEditingId]=useState(null);
   const[form,setForm]=useState({});
@@ -974,7 +972,18 @@ function Goals({d}){
       React.createElement('div',{className:'sm:col-span-2 grid grid-cols-2 gap-1.5'},
         ...[['save','Saving up','Money stays in the savings account until it is spent. Progress is what is saved.'],['spend','Paying off','Paid in instalments before the date (flights, a builder). Money leaves. Progress is what is paid.']].map(([v,l,d])=>React.createElement('button',{key:v,type:'button',onClick:()=>setForm({...form,type:v}),className:`text-left px-3 py-2 rounded-xl border transition-colors ${(form.type||'save')===v?'bg-navy-50 border-navy-300 ring-1 ring-inset ring-navy-200':'bg-white border-slate-200 hover:border-slate-300'}`},React.createElement('p',{className:'text-sm font-semibold text-slate-700'},l),React.createElement('p',{className:'text-[11px] text-slate-400 leading-snug'},d)))
       ),
-      /emergency/i.test(form.name||'')?React.createElement('div',{className:'border border-slate-200 rounded-xl px-3 py-2.5 text-xs text-slate-400 bg-slate-50'},'Target is worked out from a month of essentials (3, then 6, then 12 months)'):React.createElement('input',{type:'number',placeholder:(form.type==='spend'?'Total cost £':'Target amount £'),className:'border border-slate-200 rounded-xl px-3 py-2.5 text-sm',value:form.target||'',onChange:e=>setForm({...form,target:e.target.value})}),
+      /emergency/i.test(form.name||'')?React.createElement('div',{className:'sm:col-span-2 border border-slate-200 rounded-xl p-3'},
+        React.createElement('p',{className:'text-sm font-semibold text-slate-700'},'If one of us lost a job, what would we keep paying?'),
+        React.createElement('p',{className:'text-xs text-slate-400 mb-3'},'Tick the lines that would carry on. Their total is a month of essentials; the fund\'s target is 3, then 6, then 12 of them. Figures come from what each line actually cost.'),
+        ...[['fixed','Fixed'],['variable','Day-to-day'],['commit','Savings & debt']].map(([k,label])=>{const ls=essLines.filter(l=>l.kind===k);if(!ls.length)return null;return React.createElement('div',{key:k,className:'mb-2'},
+          React.createElement('p',{className:'text-[10px] font-semibold uppercase tracking-wide text-slate-400 mb-1'},label),
+          React.createElement('div',{className:'grid grid-cols-1 sm:grid-cols-2 gap-x-4'},...ls.map(l=>React.createElement('label',{key:l.id,className:'flex items-center gap-2 py-0.5 text-sm cursor-pointer '+(l.essential?'text-slate-700':'text-slate-400')},
+            React.createElement('input',{type:'checkbox',checked:l.essential,onChange:async e=>{await sb.from('budget_items').update({is_essential:e.target.checked}).eq('id',l.id);await refresh();},className:'h-3.5 w-3.5'}),
+            React.createElement('span',{className:'flex-1 truncate'},l.name),
+            React.createElement('span',{className:'tabular-nums '+(l.amount>0?'':'text-slate-300'),title:l.why},l.amount>0?gbp(l.amount):'—')
+          ))));}),
+        React.createElement('p',{className:'text-sm font-semibold text-slate-800 mt-2'},'A month of essentials: '+gbp(ess)+' · 3 months '+gbp(ess*3)+' · 6 months '+gbp(ess*6)+' · 12 months '+gbp(ess*12))
+      ):React.createElement('input',{type:'number',placeholder:(form.type==='spend'?'Total cost £':'Target amount £'),className:'border border-slate-200 rounded-xl px-3 py-2.5 text-sm',value:form.target||'',onChange:e=>setForm({...form,target:e.target.value})}),
       React.createElement('input',{type:'number',placeholder:(form.type==='spend'?'Paid so far £':'Saved so far £'),className:'border border-slate-200 rounded-xl px-3 py-2.5 text-sm',value:form.current||'',onChange:e=>setForm({...form,current:e.target.value})}),
       React.createElement('div',{className:'sm:col-span-2'},
         React.createElement('label',{className:'block text-xs text-slate-400 mb-1'},'Target date (optional)'),
@@ -1208,7 +1217,7 @@ function Banking({d,session}){
     setCreatingLine(true);setError('');
     try{
       const existing=items.filter(i=>i.category_id===catId);
-      const{data,error:insErr}=await sb.from('budget_items').insert({name,category_id:catId,budget_amount:parseFloat(newLine.budget)||0,sort_order:existing.length+1,is_active:true}).select().single();
+      const{data,error:insErr}=await sb.from('budget_items').insert({name,category_id:catId,budget_amount:parseFloat(newLine.budget)||0,sort_order:existing.length+1,is_active:true,is_essential:categoryKind(categories.find(c=>c.id===catId)?.name)==='fixed'}).select().single();
       if(insErr)throw insErr;
       await refresh();setAssign(a=>({...a,[m.id]:data.id}));setNewLineFor(null);
     }catch(err){setError('Could not create line: '+err.message);}
