@@ -110,7 +110,7 @@ export async function gatherPlanInput(sb, monthId) {
   const [{ data: months }, { data: categories }, { data: items }, { data: goals }, { data: debts }, { data: savingsRows }] = await Promise.all([
     sb.from('budget_months').select('id, month_label, month_date, start_date').order('month_date', { ascending: true }),
     sb.from('budget_categories').select('id, name, sort_order').order('sort_order'),
-    sb.from('budget_items').select('id, name, category_id, budget_amount, sort_order, is_active').eq('is_active', true).order('sort_order'),
+    sb.from('budget_items').select('id, name, category_id, budget_amount, sort_order, is_active, is_essential').eq('is_active', true).order('sort_order'),
     sb.from('budget_goals').select('id, name, target_amount, current_amount, target_date, priority, is_active, goal_type').order('sort_order'),
     sb.from('budget_debts').select('id, name, balance, apr, min_payment, is_active').eq('is_active', true).order('sort_order'),
     sb.from('savings_snapshots').select('as_of, balance').order('as_of', { ascending: false }).limit(1),
@@ -180,8 +180,35 @@ export async function gatherPlanInput(sb, monthId) {
     };
   };
 
+  // Emergency cover: a month of essentials = fixed expected + essential-flagged lines (target, else prior-month actual).
+  const essentials = (() => {
+    const kind = (it) => { const n = (catName(it.category_id) || '').toLowerCase(); return n === 'income' ? 'income' : n.startsWith('fixed') ? 'fixed' : (n.includes('saving') || n.includes('debt')) ? 'commit' : 'variable'; };
+    let total = 0; const parts = [];
+    for (const it of items || []) {
+      const k = kind(it); if (k === 'income') continue;
+      const std = money(it.budget_amount);
+      if (k === 'fixed') { total += std; continue; }
+      if (it.is_essential) {
+        const prior = priorMonth ? (actuals || []).find((a) => a.month_id === priorMonth.id && a.item_id === it.id) : null;
+        const amt = std > 0 ? std : money(prior?.actual_amount);
+        total += amt; parts.push({ line: it.name, monthly: amt });
+      }
+    }
+    return { monthly_essentials: money(total), essential_lines: parts };
+  })();
+  const efGoal = (goals || []).find((g) => g.is_active !== false && /emergency/i.test(g.name));
+  const efSaved = money(efGoal?.current_amount);
+  const monthsCovered = essentials.monthly_essentials > 0 ? Math.round((efSaved / essentials.monthly_essentials) * 10) / 10 : null;
+  const tier = monthsCovered === null ? null : monthsCovered < 3 ? 3 : monthsCovered < 6 ? 6 : 12;
+  const highRateDebt = (debts || []).some((d) => (Number(d.apr) || 0) >= 10 && money(d.balance) > 0);
+  const phase = monthsCovered === null ? 'unknown (no emergency fund or essentials yet)'
+    : monthsCovered < 3 ? (highRateDebt ? 'stabilise: split spare money between the high-rate card and the 3-month cushion, as the household prefers' : 'cushion: build the emergency fund to 3 months first')
+    : monthsCovered < 6 ? 'build: grow the cushion towards 6 months at lower pressure; Should goals get funded alongside'
+    : 'balanced: 6+ months covered; keep the 12-month tier ticking over and let Could / Nice-to-have goals in';
+
   return {
     today: new Date().toISOString().slice(0, 10),
+    emergency_cover: { ...essentials, emergency_fund_saved: efSaved, months_covered: monthsCovered, current_tier_months: tier, current_tier_target: tier ? money(tier * essentials.monthly_essentials) : null, phase },
     plan_month: linesFor(planMonth),
     prior_month: linesFor(priorMonth),
     goals: (goals || [])
@@ -206,7 +233,9 @@ How their budget works:
 - Categories: Income; Fixed (direct debits: the budget figure is the EXPECTED amount, so the questions are "did it go out?" and "has it changed?", never over/under); Variable (day-to-day spend: a budget figure is an optional target, 0 means no target yet, and the real limit is money_model.available_for_day_to_day); Savings & debt (planned transfers: "Goals Funding" is the pot split across the goals, "Credit Card Payments" is money sent to the cards; the cards' own spending is not on this statement). Treat "fixed_lines_to_check" as questions for the household: a missing one may have been cancelled, a changed one may need its expected amount updated.
 - Variable targets are set only where a few months of history show a line worth controlling; do not propose targets for every line.
 - "Goals Funding" is net: money sent to savings minus money brought back in the month. Bringing money back to pay for a goal (holiday balance, renovation) is not overspending; the goal's saved figure drops instead. The Emergency Fund goal is the un-earmarked part of the savings balance.
-- Goals carry a priority: Must, Should, Could, Nice to have. In a tight month, Must stays fully funded and lower grades are scaled back.
+- Paying-off goals have a date and take no grade: they are commitments, scheduled as (total cost − paid) spread over the months left, and they come before any saving-up goal.
+- Saving-up goals carry a priority: Must, Should, Could, Nice to have. In a tight month, Must stays fully funded and lower grades are scaled back.
+- The emergency fund target is derived, not chosen: "emergency_cover" gives a month of essentials, how many months are covered, the current tier (3, then 6, then 12 months) and the resulting phase. Follow the phase: stabilise (high-rate debt and under 3 months: split spare money between the card and the cushion), cushion (under 3 months, no high-rate debt: the fund first), build (3 to 6 months: lower pressure, Should goals alongside), balanced (6+ months: Could and Nice-to-have goals get a look). Say which phase the household is in and what moves it to the next one.
 - Debts have a balance, an APR and a minimum payment. Paying down high-APR debt beats funding Could / Nice to have goals; Must goals (emergency fund) still get something.
 - One-offs are known irregular costs for the month (car service, holiday balance, a birthday). One paid from "this month income" comes off the money available before any allocation. One linked to a goal is paid from that goal's savings: it does not hit this month's income, but it shows the goal is being spent and may need topping up.
 - Two kinds of goal. "saving up": money stays in the single savings account (the Emergency Fund is simply its un-earmarked part); an allocation is a transfer to savings and sits inside the Goals Funding line. "paying off": a cost settled in instalments before its date (flights, accommodation, a builder); an allocation is a payment that leaves the account this month, on top of Goals Funding, and it reduces what is available for day-to-day. Keep the two apart in your arithmetic.
