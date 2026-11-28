@@ -50,7 +50,7 @@ Expect `200`. Open it in the browser pane and you should see the Reay Family log
 | Dashboard, Budget (enter actuals per month), History, Goals, Privacy page | Deployed; page renders with no console errors; module script parses cleanly. Not clicked through while logged in during the review (Claude has no password). |
 | AI Savings Suggestion panel (`/api/ai-savings`) | **Working live.** `ANTHROPIC_API_KEY` is set in Vercel (confirmed by a real round-trip). Uses `claude-haiku-4-5-20251001`. |
 | PWA: manifest, icons, service worker | Working. Service worker is cache-first for the app shell, so **every change to `index.html` needs a `CACHE_NAME` bump in `sw.js`** (now `reay-budget-v18`). |
-| Database | 5 categories, 45 active budget lines, 4 goals, 5 months (Nov 2025, May 2026, June 2026 = empty test months; **November 2026** `start_date 2026-10-23` = baseline; **December 2026** `start_date 2026-11-25` = first live month), 120 per-month budget overrides, **0 actuals entered**. Open-banking tables exist and are empty. |
+| Database | 5 categories, 45 active budget lines, 4 goals, 2 months (**November 2026** `start_date 2026-10-23` = baseline; **December 2026** `start_date 2026-11-25` = first live month; the three empty test months and their 120 overrides were deleted on 28 Nov), **0 actuals entered**. Bank tables exist and are empty; `ob_transaction_mappings` gained `month_id` and a unique key on `transaction_id` by migration. |
 
 ### Built, awaiting first real run
 | Area | Status |
@@ -83,7 +83,7 @@ Expect `200`. Open it in the browser pane and you should see the Reay Family log
 1. ~~Rotate the Supabase database password~~ **Done 28 Nov 2026.** (The old password had been committed in `api/migrate-lock-items.js`, since deleted; the repo is public, so the old value is burned and the reset was the fix.)
 2. ~~Push `master`~~ **Done 28 Nov 2026**, deployed and verified live.
 3. **Export a Halifax CSV** from online banking for the dates the Banking tab lists (23 Oct 2026 to today), import it, and review the matches with Claude watching the result.
-4. **Decide whether to delete the three empty test months** (Nov 2025, May 2026, June 2026 and their 120 budget-override rows). They hold no actuals. Removing them makes December the first month in History and lets the importer treat anything before 25 Nov as pre-history without relying on the cut-off date.
+4. ~~Delete the three empty test months~~ **Done 28 Nov 2026** (Nov 2025, May 2026, June 2026 and 120 override rows; no actuals existed). History now starts at November 2026.
 5. **Decide on the budget data** (section 6). That is a household decision, not a code fix.
 6. `.claude/settings.local.json` still lists two stale `E:`-path PowerShell permissions. Harmless; Claude is not allowed to edit permission files, so delete those two lines yourself if they bother you.
 
@@ -107,7 +107,7 @@ All syntax-checked; the page module and every `api/*.js` file parse. Nothing tha
 | `api/ob-pull.js` | Drops pre-first-month rows, calls the shared categoriser directly, no more double counting, `last_pull_at` advanced right after the pull. | PostgREST sub-select was invalid; the old end loop re-added every confirmed transaction daily. |
 | `api/ob-categorise.js` | Thin HTTP wrapper over `_categorise.js`. | Kept for compatibility. |
 | `api/ob-status.js`, `api/ob-disconnect.js` | Use `verifyUser`. | Same forged-token problem. |
-| Database | `budget_months`: June 2026 `month_date` corrected; **November 2026** (`start_date 2026-10-23`) and **December 2026** (`start_date 2026-11-25`) inserted. | Baseline month and first live month. |
+| Database | **November 2026** (`start_date 2026-10-23`) and **December 2026** (`start_date 2026-11-25`) inserted; the three empty test months deleted with their overrides. Migrations `ob_transaction_mappings_month_id` (adds the `month_id` column the categoriser and review flow write) and `ob_transaction_mappings_unique_transaction` (unique key on `transaction_id`, which the upserts rely on). Both were missing; the first import would have failed. | Baseline month and first live month; schema matches the code. |
 | `index.html` → `closestWorkingDay25`, Banking import card | Weekend 25th now starts the month on the Friday before. Import card lists the date ranges to export per month and defaults the cut-off to the first month with nothing imported (older test months separated by a gap of more than 40 days are ignored). | Matches how the salaries are actually paid; removes the "change the date for the first import" chore. |
 | `api/_enablebanking.js` → `syncIncomeBudget`, called from `_categorise.js` and `ob-confirm.js` | Confirmed credits on Income lines set that month's income budget to the actual total. | Jarryd's pay varies; the plan should use real income without typing it in. |
 | Removed: `.vscode/`, `reay-budget.code-workspace`, `.continue/`, `.agents/`, `skills-lock.json`, `deploy.sh`, `temp_script.js`, `vercel-link.log`, `_to_delete/` | Editor configs, duplicate skill copies, superseded scripts, stale files. | Project is worked on in the Claude desktop app. |
@@ -123,7 +123,6 @@ Each item has a "done when" so the next session can pick one and finish it.
 
 **P0 — first real data (this week)**
 - [ ] **First real import.** Jarryd exports a Halifax CSV; import in the Banking tab. Done when: the summary shows the expected counts, rows appear under review with sensible descriptions and dates, a second import of the same file adds 0 new rows, and confirming a row moves its amount into the Budget page for December. Check the Vercel function log for `ob-import` if anything looks off: the real Halifax column names and date format are the most likely surprise.
-- [ ] Remove the three empty test months if Jarryd agrees (delete their `month_budgets` first, then the `budget_months` rows). Done when: History starts at December 2026.
 
 **P1 — make the budget usable day to day**
 - [ ] **Clean the budget lines** with Jarryd (section 6). Done when: category totals are agreed, the plan is not in deficit, and `DESKTOP_CONTEXT.md` matches the DB.

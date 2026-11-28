@@ -59,7 +59,7 @@ Monthly, five categories. Variance = budget − actual. Surplus = income − all
 - **Doggy Day Care £128.30** is identical to Charlie Hair's amount; the April figure was £100. Probably a copy-paste.
 - **Charlie Hair** sits under Variable (April had it under Pets); **Insurance** and **Vet Success** moved from Fixed to Pets. Fine if intended.
 - **Savings Transfer £800** disappeared and **Goals Funding** went from £400 to £2,000. Confirm the intended savings flow.
-- **November 2026 (23 Oct to 24 Nov) is the baseline month, December 2026 (from 25 Nov) the first month lived in the app.** Both are filled from Halifax statement exports. The three older months in the app (Nov 2025, May 2026, June 2026) were test data with no spending recorded and are due to be removed.
+- **November 2026 (23 Oct to 24 Nov) is the baseline month, December 2026 (from 25 Nov) the first month lived in the app.** Both are filled from Halifax statement exports. The older test months were removed on 28 Nov 2026, so the app's history starts at November 2026.
 
 ## Monthly workflow (agreed 28 Nov 2026)
 

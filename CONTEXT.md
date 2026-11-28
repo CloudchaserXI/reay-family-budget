@@ -166,7 +166,7 @@ Both views use `COALESCE(month_budgets.budget_amount, budget_items.budget_amount
 
 - `ob_connections` — one row per user: `institution_id`, `status` (pending / connected / expired), `session_id`, `authorization_id`, `account_ids[]`, `consent_expiry`, `last_pull_at`. Legacy columns `access_token`, `refresh_token`, `requisition_id`, `token_expiry` are unused by Enable Banking.
 - `ob_transactions` — bank transactions from either source: `provider_transaction_id` (unique with `user_id`; CSV imports use `csv:` + a hash of account, date, amount, description and balance so re-imports dedupe), `account_id`, `transaction_date`, `description`, `amount` (debits negative), `currency`, `transaction_type` (Halifax code such as DD, DEB, SO, BGC).
-- `ob_transaction_mappings` — one per transaction: `item_id`, `month_id` (payday-to-payday month the transaction date falls in), `confidence`, `source` (`ai`, or `pending` when Claude was unavailable), `confirmed`, `ignored`. Confirmed, non-ignored mappings are what feed `month_actuals`; `ob-confirm` moves amounts between lines idempotently.
+- `ob_transaction_mappings` — one per transaction (unique on `transaction_id`): `item_id`, `month_id` (payday-to-payday month the transaction date falls in), `confidence`, `source` (`ai`, or `pending` when Claude was unavailable), `confirmed`, `ignored`. Confirmed, non-ignored mappings are what feed `month_actuals`; `ob-confirm` moves amounts between lines idempotently.
 
 #### `budget_goals`
 Savings goals.
