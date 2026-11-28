@@ -121,3 +121,28 @@ export function monthIdFor(months, dateStr) {
   }
   return chosen ? chosen.id : null;
 }
+
+// Income is budgeted at what actually arrived. Once a credit is confirmed
+// against a line in the Income category, that month's budget for the line is
+// set to the line's actual total, so the plan for the month uses real pay
+// (Jarryd's varies). Never lowers it to zero: an undone credit leaves the last
+// figure in place for the user to adjust.
+export async function syncIncomeBudget(sb, monthId, itemId) {
+  if (!monthId || !itemId) return;
+  const { data: item } = await sb.from('budget_items').select('category_id').eq('id', itemId).maybeSingle();
+  if (!item?.category_id) return;
+  const { data: cat } = await sb.from('budget_categories').select('name').eq('id', item.category_id).maybeSingle();
+  if (cat?.name !== 'Income') return;
+  const { data: actual } = await sb
+    .from('month_actuals')
+    .select('actual_amount')
+    .eq('month_id', monthId)
+    .eq('item_id', itemId)
+    .maybeSingle();
+  const amount = parseFloat(actual?.actual_amount) || 0;
+  if (amount <= 0) return;
+  const { error } = await sb
+    .from('month_budgets')
+    .upsert({ month_id: monthId, item_id: itemId, budget_amount: amount }, { onConflict: 'month_id,item_id' });
+  if (error) throw error;
+}

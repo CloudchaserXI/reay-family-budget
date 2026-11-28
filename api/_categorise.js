@@ -2,7 +2,7 @@
 // budget lines, stores one mapping per transaction, and rolls auto-confirmed
 // matches into month_actuals once. Used by ob-import (CSV) and ob-pull (API),
 // and exposed over HTTP by ob-categorise.
-import { adjustActual, monthIdFor } from './_enablebanking.js';
+import { adjustActual, monthIdFor, syncIncomeBudget } from './_enablebanking.js';
 
 export const AUTO_CONFIRM = 0.9;
 const BATCH = 20;
@@ -59,6 +59,7 @@ export async function categoriseTransactions(sb, { transactions, items, months, 
       // each auto-confirmed amount exactly once.
       if (autoConfirmed) {
         await adjustActual(sb, monthId, itemId, Math.abs(parseFloat(tx.amount) || 0));
+        await syncIncomeBudget(sb, monthId, itemId);
         out.autoConfirmed++;
       }
       out.mapped++;

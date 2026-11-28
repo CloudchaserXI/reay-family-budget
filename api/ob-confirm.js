@@ -1,4 +1,4 @@
-import { createSupabase, verifyUser, adjustActual } from './_enablebanking.js';
+import { createSupabase, verifyUser, adjustActual, syncIncomeBudget } from './_enablebanking.js';
 
 // Confirms, re-assigns or ignores the mapping of one bank transaction to a
 // budget line, and keeps month_actuals in step with that decision.
@@ -61,6 +61,9 @@ export default async function handler(req, res) {
     if (nowCounted && (!wasCounted || moved)) {
       await adjustActual(sb, mapping.month_id, next.item_id, amount);
     }
+    // Income lines: the month's budget follows what actually arrived.
+    if (wasCounted) await syncIncomeBudget(sb, mapping.month_id, mapping.item_id);
+    if (nowCounted) await syncIncomeBudget(sb, mapping.month_id, next.item_id);
 
     res.json({ success: true });
   } catch (err) {
