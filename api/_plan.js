@@ -107,12 +107,13 @@ function dayBefore(iso) {
 
 // Builds the data snapshot for the plan month and the month before it.
 export async function gatherPlanInput(sb, monthId) {
-  const [{ data: months }, { data: categories }, { data: items }, { data: goals }, { data: debts }] = await Promise.all([
+  const [{ data: months }, { data: categories }, { data: items }, { data: goals }, { data: debts }, { data: savingsRows }] = await Promise.all([
     sb.from('budget_months').select('id, month_label, month_date, start_date').order('month_date', { ascending: true }),
     sb.from('budget_categories').select('id, name, sort_order').order('sort_order'),
     sb.from('budget_items').select('id, name, category_id, budget_amount, sort_order, is_active').eq('is_active', true).order('sort_order'),
     sb.from('budget_goals').select('id, name, target_amount, current_amount, target_date, priority, is_active').order('sort_order'),
     sb.from('budget_debts').select('id, name, balance, apr, min_payment, is_active').eq('is_active', true).order('sort_order'),
+    sb.from('savings_snapshots').select('as_of, balance').order('as_of', { ascending: false }).limit(1),
   ]);
   const idx = (months || []).findIndex((m) => m.id === Number(monthId));
   if (idx < 0) throw new Error('Month not found');
@@ -177,6 +178,11 @@ export async function gatherPlanInput(sb, monthId) {
       .filter((g) => g.is_active !== false)
       .map((g) => ({ goal_id: g.id, name: g.name, priority: PRIORITY[g.priority] || 'Should', target: money(g.target_amount), saved: money(g.current_amount), target_date: g.target_date })),
     debts: (debts || []).map((d) => ({ debt_id: d.id, name: d.name, balance: money(d.balance), apr_percent: d.apr === null ? null : Number(d.apr), min_payment: d.min_payment === null ? null : money(d.min_payment) })),
+    savings: (() => {
+      const snap = (savingsRows || [])[0];
+      const claimed = money((goals || []).filter((g) => g.is_active !== false).reduce((s, g) => s + (parseFloat(g.current_amount) || 0), 0));
+      return snap ? { balance: money(snap.balance), as_of: snap.as_of, claimed_by_goals: claimed, unallocated: money(parseFloat(snap.balance) - claimed) } : { balance: null, note: 'No savings balance entered yet.', claimed_by_goals: claimed };
+    })(),
     prior_plan: priorPlan?.plan
       ? { status: priorPlan.status, headline: priorPlan.plan.headline, debt: priorPlan.plan.debt, goals: priorPlan.plan.goals, budget_changes: priorPlan.plan.budget_changes }
       : null,
@@ -193,6 +199,7 @@ How their budget works:
 - One-offs are known irregular costs for the month (car service, holiday balance, a birthday). One paid from "this month income" comes off the money available before any allocation. One linked to a goal is paid from that goal's savings: it does not hit this month's income, but it shows the goal is being spent and may need topping up.
 - Goal urgency: the gap to fund is target minus saved; spread it over the months left to the target date. A goal due within two months that still has a gap is urgent whatever its grade. A goal already past its date with a gap needs a decision, not silent funding.
 - Household preference, stated by Jarryd and Charlie: split spare money between paying down the card and building cash savings. Do not recommend putting everything against the card even though its interest is higher; they want a liquid buffer and the emergency fund growing. Mention the interest cost of that choice at most once, in the watch list, when the card APR is high.
+- "savings" is the real savings account balance as last entered, with what the goals claim between them. Unallocated money is either a cash buffer (they want one) or spare to put against a goal or the card; if the goals claim more than the balance, say so in the watch list rather than planning on it.
 - "actual" is null where nothing has been recorded yet. Early in a month that is normal. If the prior month has no actuals at all, say the review is not possible yet rather than inventing one.
 
 What to do:

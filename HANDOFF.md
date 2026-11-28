@@ -44,7 +44,7 @@ One job per tab; anything that duplicates another tab gets removed.
 
 **Open design decisions (Jarryd):**
 1. **Card spending.** The current account only shows the payments to the three cards (~£3,970 in the November month, about 40% of outgoings), not what was bought. Either accept "Credit Card Payments" as one lump, or import the card statements too: then card purchases get itemised into Food / Travel / etc., and the payment lines on both sides become transfers to skip (the "Credit Card Payments" line retires). The parser already copes with a date / description / amount layout; card exports need a sign flip and an account label, about an hour of work plus a change to the Credit Card Payments rule.
-2. **Savings reconciliation.** Goal balances are moved by plan confirmations, but nothing checks them against the real savings account. A monthly "savings balance" entry (one number) on the Goals or Plan tab would show unallocated or over-allocated money. Cheap to add.
+2. ~~Savings reconciliation~~ **Done 28 Nov 2026:** `savings_snapshots` (one row per entry, latest wins). The Plan tab shows the balance, what the goals claim between them, and the difference (buffer / spare, or goals over-claiming). The plan input carries the same three numbers and the brief tells Claude how to treat them.
 3. ~~Dashboard rework~~ done as a strip on top of the existing charts (Jarryd likes the charts).
 4. **Card spending via open banking only.** Decided 28 Nov: itemising cards by hand from card CSVs is not worth it; it only happens if the Enable Banking pull proves itself and brings the card accounts along. Until then "Credit Card Payments" stays one lump.
 
@@ -79,7 +79,7 @@ Expect `200`. Open it in the browser pane and you should see the Reay Family log
 | Login (Supabase Auth email/password) | Working. Demo mode button also present. |
 | Dashboard, Budget (enter actuals per month), History, Goals, Privacy page | Deployed; page renders with no console errors; module script parses cleanly. Not clicked through while logged in during the review (Claude has no password). |
 | AI Savings Suggestion panel (`/api/ai-savings`) | **Working live.** `ANTHROPIC_API_KEY` is set in Vercel (confirmed by a real round-trip). Uses `claude-haiku-4-5-20251001`. |
-| PWA: manifest, icons, service worker | Working. Service worker is cache-first for the app shell, so **every change to `index.html` needs a `CACHE_NAME` bump in `sw.js`** (now `reay-budget-v29`). |
+| PWA: manifest, icons, service worker | Working. Service worker is cache-first for the app shell, so **every change to `index.html` needs a `CACHE_NAME` bump in `sw.js`** (now `reay-budget-v30`). |
 | Database | 5 categories, 45 active budget lines, 4 goals, 2 months (**November 2026** `start_date 2026-10-23` = baseline; **December 2026** `start_date 2026-11-25` = first live month; the three empty test months and their 120 overrides were deleted on 28 Nov), **0 actuals entered**. Bank tables exist and are empty; `ob_transaction_mappings` gained `month_id` and a unique key on `transaction_id` by migration. |
 
 ### Built, awaiting first real run
@@ -130,7 +130,7 @@ Jarryd imported the Lloyds export for 23 Oct to 27 Nov: **286 transactions**, al
 | Vercel | team `team_t8LHg59LvFIQ8Tb4pAC3fJSe`, project `reay-family-budget` (prj_nicsl2NGkbCzohBpKX6pTjZHLCSk). The Vercel MCP can list deployments but is **forbidden from listing env vars**; `vercel env ls` from the CLI is logged into a different scope. Check env vars in the Vercel dashboard. |
 | Vercel env vars known set | `ANTHROPIC_API_KEY` (proven). `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` presumed set (`ob-status` returns a clean 401 rather than a crash). `ENABLEBANKING_*` and `CRON_SECRET` **not set**. |
 | Daily cron | `vercel.json` schedules `GET /api/ob-pull` at 06:00 UTC. Harmless until a bank connection exists. |
-| Tables added 28 Nov | `budget_debts`, `month_plans` (migration `budget_debts_and_month_plans`), `month_oneoffs` (migration `month_oneoffs`), `ob_descriptor_rules` (migration `ob_descriptor_rules`); all RLS `reay_family_only`. |
+| Tables added 28 Nov | `budget_debts`, `month_plans` (migration `budget_debts_and_month_plans`), `month_oneoffs`, `ob_descriptor_rules`, `savings_snapshots`; all RLS `reay_family_only`. |
 | Project skills | `.claude/skills/supabase` and `.claude/skills/supabase-postgres-best-practices` load automatically. `.claude/launch.json` defines a `static` preview server (`npx http-server` on port 3000) for the browser pane. |
 
 ---

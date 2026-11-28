@@ -188,6 +188,9 @@ One AI-generated, user-edited plan per budget month. `month_id` unique FK → `b
 #### `month_oneoffs` (added 28 Nov 2026)
 Known irregular costs for a budget month: `month_id` FK, `description`, `amount`, `goal_id` (nullable: set when the cost is paid from that goal's savings rather than from the month's income), `paid`. Entered in the Plan tab; included in the plan and check-in inputs. Not applied to actuals or goal balances automatically.
 
+#### `savings_snapshots` (added 28 Nov 2026)
+The real savings account balance, entered once a month: `as_of`, `balance`, `note`. Latest row wins; compared with the sum of active goals' `current_amount` on the Plan tab and in the plan input.
+
 #### `budget_goals`
 Savings goals.
 | Column | Type | Notes |

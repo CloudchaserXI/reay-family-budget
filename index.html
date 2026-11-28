@@ -1252,7 +1252,7 @@ function Banking({d,session}){
   );
 }
 function Plan({d,session}){
-  const{items,categories,months,monthBudgets,goals,debts,plans,oneoffs,selectedMonth,setSelectedMonth,refresh}=d;
+  const{items,categories,months,monthBudgets,goals,debts,plans,oneoffs,savings=[],selectedMonth,setSelectedMonth,refresh}=d;
   const[generating,setGenerating]=useState(false);const[confirming,setConfirming]=useState(false);const[error,setError]=useState('');const[notice,setNotice]=useState('');
   const[draft,setDraft]=useState(null);const[draftKey,setDraftKey]=useState('');
   const[debtForm,setDebtForm]=useState(null);const[savingDebt,setSavingDebt]=useState(false);
@@ -1298,6 +1298,16 @@ function Plan({d,session}){
     setChecking(true);setError('');
     try{const res=await fetch('/api/plan',{method:'POST',headers:authHeaders,body:JSON.stringify({action:'checkin',monthId:selectedMonth.id})});const data=await res.json();if(!res.ok)throw new Error(data.error||('Failed: '+res.status));setCheckin(data);}
     catch(err){setError(err.message);}finally{setChecking(false);}
+  };
+  // Savings account balance: entered once a month; compared with what the goals claim.
+  const[savingsForm,setSavingsForm]=useState(null);const[savingSavings,setSavingSavings]=useState(false);
+  const latestSavings=savings[0]||null;
+  const allocatedToGoals=goals.filter(g=>g.is_active!==false).reduce((s,g)=>s+(parseFloat(g.current_amount)||0),0);
+  const unallocated=latestSavings?parseFloat(latestSavings.balance)-allocatedToGoals:null;
+  const saveSavings=async()=>{
+    const bal=parseFloat(savingsForm?.balance);if(!Number.isFinite(bal))return;setSavingSavings(true);
+    const{error:e}=await sb.from('savings_snapshots').insert({balance:bal,as_of:savingsForm.as_of||toISO(new Date()),note:savingsForm.note?.trim()||null});
+    if(e)setError(e.message);await refresh();setSavingSavings(false);setSavingsForm(null);
   };
   const removeDebt=async id=>{if(!confirm('Remove this debt from the plan? (It is marked inactive, not deleted.)'))return;await sb.from('budget_debts').update({is_active:false}).eq('id',id);await refresh();};
   const mid=selectedMonth?.id;
@@ -1405,7 +1415,23 @@ function Plan({d,session}){
         React.createElement('div',{className:'flex items-center gap-3'},React.createElement('p',{className:'text-xs text-slate-400 max-w-xs'},'Confirming applies the budget changes to this month, adds the allocations to the goals and takes the payments off the debt balances.'),React.createElement('button',{onClick:confirmPlan,disabled:confirming,className:'bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-5 py-2.5 rounded-lg font-medium text-sm'},confirming?'Applying…':'Confirm plan'))
       )
     ),
-    React.createElement('div',{className:'border-t-2 border-slate-200 pt-6'},React.createElement(Goals,{d}))
+    React.createElement('div',{className:'border-t-2 border-slate-200 pt-6 space-y-6'},
+      section('🏦 Savings balance',React.createElement('div',null,
+        latestSavings?React.createElement('div',{className:'grid grid-cols-2 sm:grid-cols-4 gap-4 mb-3'},
+          React.createElement('div',null,React.createElement('p',{className:'text-xs text-slate-500'},'In the savings account'),React.createElement('p',{className:'text-xl font-bold text-slate-800'},gbp(latestSavings.balance)),React.createElement('p',{className:'text-xs text-slate-400'},'as of '+new Date(latestSavings.as_of+'T00:00:00').toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'}))),
+          React.createElement('div',null,React.createElement('p',{className:'text-xs text-slate-500'},'Claimed by goals'),React.createElement('p',{className:'text-xl font-bold text-slate-800'},gbp(allocatedToGoals)),React.createElement('p',{className:'text-xs text-slate-400'},goals.filter(g=>g.is_active!==false).length+' active goal'+(goals.filter(g=>g.is_active!==false).length===1?'':'s'))),
+          React.createElement('div',{className:'col-span-2'},React.createElement('p',{className:'text-xs text-slate-500'},unallocated>=0?'Not yet assigned to a goal':'Goals claim more than you hold'),React.createElement('p',{className:`text-xl font-bold ${unallocated>=0?'text-emerald-700':'text-red-600'}`},gbp(Math.abs(unallocated))),React.createElement('p',{className:'text-xs text-slate-400'},unallocated>=0?'Spare cash the plan can allocate, or your buffer.':'Reduce a goal\'s saved figure, or the balance entered is out of date.'))
+        ):React.createElement('p',{className:'text-sm text-slate-500 mb-3'},'Enter the savings account balance once a month. The app compares it with what the goals say is saved, so the goal figures stay honest and spare cash is visible to the plan.'),
+        savings.length>1&&React.createElement('p',{className:'text-xs text-slate-400 mb-3'},'Previous: '+savings.slice(1,4).map(x=>gbp(x.balance)+' ('+new Date(x.as_of+'T00:00:00').toLocaleDateString('en-GB',{day:'numeric',month:'short'})+')').join(' · ')),
+        savingsForm?React.createElement('div',{className:'grid grid-cols-2 sm:grid-cols-4 gap-2 items-end bg-slate-50 border border-slate-200 rounded-lg p-3'},
+          React.createElement('div',null,React.createElement('label',{className:'block text-xs text-slate-500 mb-1'},'Balance £'),React.createElement('input',{type:'number',step:'0.01',value:savingsForm.balance,onChange:e=>setSavingsForm({...savingsForm,balance:e.target.value}),autoFocus:true,className:'w-full border border-slate-300 rounded-lg px-2 py-1.5 text-sm'})),
+          React.createElement('div',null,React.createElement('label',{className:'block text-xs text-slate-500 mb-1'},'As of'),React.createElement('input',{type:'date',value:savingsForm.as_of,onChange:e=>setSavingsForm({...savingsForm,as_of:e.target.value}),className:'w-full border border-slate-300 rounded-lg px-2 py-1.5 text-sm'})),
+          React.createElement('div',null,React.createElement('label',{className:'block text-xs text-slate-500 mb-1'},'Note'),React.createElement('input',{value:savingsForm.note,onChange:e=>setSavingsForm({...savingsForm,note:e.target.value}),placeholder:'optional',className:'w-full border border-slate-300 rounded-lg px-2 py-1.5 text-sm'})),
+          React.createElement('div',{className:'flex gap-2 justify-end'},React.createElement('button',{onClick:()=>setSavingsForm(null),className:'text-sm text-slate-500 px-3 py-1.5'},'Cancel'),React.createElement('button',{onClick:saveSavings,disabled:savingSavings,className:'bg-navy-800 text-white text-sm px-4 py-1.5 rounded-lg disabled:opacity-50'},savingSavings?'Saving…':'Save'))
+        ):React.createElement('button',{onClick:()=>setSavingsForm({balance:latestSavings?latestSavings.balance:'',as_of:toISO(new Date()),note:''}),className:'text-sm font-medium text-navy-800 hover:underline'},latestSavings?'Update balance':'+ Enter balance')
+      )),
+      React.createElement(Goals,{d})
+    )
   );
 }
 function App(){
@@ -1427,6 +1453,7 @@ function App(){
   const[debts,setDebts]=useState([]);
   const[plans,setPlans]=useState([]);
   const[oneoffs,setOneoffs]=useState([]);
+  const[savings,setSavings]=useState([]);
 
   useEffect(()=>{
     const demoMode=localStorage.getItem('demo_session')==='true';
@@ -1480,7 +1507,7 @@ function App(){
       {id:4,name:'Home Improvement',emoji:'🏠',current_amount:2000,target_amount:8000,priority:3,sort_order:4,target_date:'2027-12-31'},
     ];
     const demoAdhoc=[];
-    return{categories:demoCategories,items:demoItems,months:demoMonths,actuals:demoActuals,monthBudgets:demoMonthBudgets,goals:demoGoals,adhocList:demoAdhoc,obTransactions:[],obMappings:[],debts:[{id:1,name:'Credit card',balance:2400,apr:22.9,min_payment:60,is_active:true}],plans:[],oneoffs:[]};
+    return{categories:demoCategories,items:demoItems,months:demoMonths,actuals:demoActuals,monthBudgets:demoMonthBudgets,goals:demoGoals,adhocList:demoAdhoc,obTransactions:[],obMappings:[],debts:[{id:1,name:'Credit card',balance:2400,apr:22.9,min_payment:60,is_active:true}],plans:[],oneoffs:[],savings:[{id:1,as_of:'2026-04-01',balance:16200}]};
   };
 
   const refresh=useCallback(async()=>{
@@ -1489,9 +1516,9 @@ function App(){
       const demo=generateDemoData();
       setCategories(demo.categories);setAllItems(demo.items);setItems(demo.items);setMonths(demo.months);
       setActuals(demo.actuals);setMonthBudgets(demo.monthBudgets);setGoals(demo.goals);setAdhocList(demo.adhocList);
-      setObTransactions(demo.obTransactions);setObMappings(demo.obMappings);setDebts(demo.debts);setPlans(demo.plans);setOneoffs(demo.oneoffs);
+      setObTransactions(demo.obTransactions);setObMappings(demo.obMappings);setDebts(demo.debts);setPlans(demo.plans);setOneoffs(demo.oneoffs);setSavings(demo.savings);
     }else{
-      const[c,i,m,a,mb,g,ai,ot,om,db,pl,oo]=await Promise.all([
+      const[c,i,m,a,mb,g,ai,ot,om,db,pl,oo,sv]=await Promise.all([
         sb.from('budget_categories').select('*').order('sort_order'),
         sb.from('budget_items').select('*').order('sort_order'),
         sb.from('budget_months').select('*').order('month_date'),
@@ -1504,10 +1531,11 @@ function App(){
         sb.from('budget_debts').select('*').order('sort_order'),
         sb.from('month_plans').select('*'),
         sb.from('month_oneoffs').select('*').order('created_at'),
+        sb.from('savings_snapshots').select('*').order('as_of',{ascending:false}).limit(24),
       ]);
       setCategories(c.data||[]);setAllItems(i.data||[]);setItems((i.data||[]).filter(x=>x.is_active!==false));setMonths(m.data||[]);
       setActuals(a.data||[]);setMonthBudgets(mb.data||[]);setGoals(g.data||[]);setAdhocList(ai.data||[]);
-      setObTransactions(ot.data||[]);setObMappings(om.data||[]);setDebts(db.data||[]);setPlans(pl.data||[]);setOneoffs(oo.data||[]);
+      setObTransactions(ot.data||[]);setObMappings(om.data||[]);setDebts(db.data||[]);setPlans(pl.data||[]);setOneoffs(oo.data||[]);setSavings(sv.data||[]);
     }
     setLoading(false);
   },[generateDemoData]);
@@ -1521,7 +1549,7 @@ function App(){
   if(authLoading)return React.createElement('div',{className:'min-h-screen flex flex-col items-center justify-center gap-4 bg-slate-100'},React.createElement(Spinner),React.createElement('p',{className:'text-slate-500 text-sm'},'Loading…'));
   if(!session)return React.createElement(Login);
 
-  const shared={categories,items,allItems,months,actuals,monthBudgets,adhocList,goals,selectedMonth,setSelectedMonth,refresh,obTransactions,obMappings,debts,plans,oneoffs,patchMappings:fn=>setObMappings(prev=>fn(prev))};
+  const shared={categories,items,allItems,months,actuals,monthBudgets,adhocList,goals,selectedMonth,setSelectedMonth,refresh,obTransactions,obMappings,debts,plans,oneoffs,savings,patchMappings:fn=>setObMappings(prev=>fn(prev))};
 
   if(loading)return React.createElement('div',{className:'min-h-screen flex flex-col items-center justify-center gap-4 bg-slate-100'},
     React.createElement(Spinner),React.createElement('p',{className:'text-slate-600 font-medium'},'Loading Reay Family Budget…')
