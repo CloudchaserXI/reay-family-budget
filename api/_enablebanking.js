@@ -127,12 +127,14 @@ export function monthIdFor(months, dateStr) {
 // set to the line's actual total, so the plan for the month uses real pay
 // (Jarryd's varies). Never lowers it to zero: an undone credit leaves the last
 // figure in place for the user to adjust.
-export async function syncIncomeBudget(sb, monthId, itemId) {
+export async function syncIncomeBudget(sb, monthId, itemId, { knownIncome = false } = {}) {
   if (!monthId || !itemId) return;
-  const { data: item } = await sb.from('budget_items').select('category_id').eq('id', itemId).maybeSingle();
-  if (!item?.category_id) return;
-  const { data: cat } = await sb.from('budget_categories').select('name').eq('id', item.category_id).maybeSingle();
-  if (cat?.name !== 'Income') return;
+  if (!knownIncome) {
+    const { data: item } = await sb.from('budget_items').select('category_id').eq('id', itemId).maybeSingle();
+    if (!item?.category_id) return;
+    const { data: cat } = await sb.from('budget_categories').select('name').eq('id', item.category_id).maybeSingle();
+    if (cat?.name !== 'Income') return;
+  }
   const { data: actual } = await sb
     .from('month_actuals')
     .select('actual_amount')

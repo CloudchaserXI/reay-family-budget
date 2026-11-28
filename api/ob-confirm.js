@@ -2,8 +2,9 @@ import { createSupabase, verifyUser, adjustActual, syncIncomeBudget } from './_e
 import { learnRule, normaliseDescription } from './_categorise.js';
 
 // Confirms, re-assigns or ignores the mapping of one bank transaction to a
-// budget line, and keeps month_actuals in step with that decision.
-// POST { mappingId, itemId?, confirmed?, ignored? }  (Authorization: Bearer <supabase access token>)
+// budget line, keeps month_actuals in step, and learns a rule from the decision.
+// Kept to as few database round trips as possible: this runs once per click.
+// POST { mappingId, itemId?, confirmed?, ignored?, learn? }  (Authorization: Bearer <supabase access token>)
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
@@ -11,30 +12,22 @@ export default async function handler(req, res) {
 
   try {
     const sb = await createSupabase();
-    const userId = await verifyUser(sb, req);
-    if (!userId) return res.status(401).json({ error: 'Missing or invalid authorization token' });
-
-    // Accept both camelCase and snake_case (the page historically sent mapping_id).
     const body = req.body || {};
     const mappingId = body.mappingId ?? body.mapping_id;
     const itemId = body.itemId !== undefined ? body.itemId : body.item_id;
     const { confirmed, ignored } = body;
     if (!mappingId) return res.status(400).json({ error: 'mappingId required' });
 
-    const { data: mapping } = await sb
-      .from('ob_transaction_mappings')
-      .select('*')
-      .eq('id', mappingId)
-      .eq('user_id', userId)
-      .single();
-    if (!mapping) return res.status(404).json({ error: 'Mapping not found' });
+    // Token check and the mapping (with its transaction) in parallel.
+    const [userId, { data: mapping }] = await Promise.all([
+      verifyUser(sb, req),
+      sb.from('ob_transaction_mappings').select('*, ob_transactions(amount, description)').eq('id', mappingId).maybeSingle(),
+    ]);
+    if (!userId) return res.status(401).json({ error: 'Missing or invalid authorization token' });
+    if (!mapping || mapping.user_id !== userId) return res.status(404).json({ error: 'Mapping not found' });
 
-    const { data: tx } = await sb
-      .from('ob_transactions')
-      .select('amount, description')
-      .eq('id', mapping.transaction_id)
-      .single();
-    const amount = Math.abs(parseFloat(tx?.amount) || 0);
+    const tx = mapping.ob_transactions || {};
+    const amount = Math.abs(parseFloat(tx.amount) || 0);
 
     const next = {
       confirmed: confirmed !== undefined ? !!confirmed : !!mapping.confirmed,
@@ -43,11 +36,16 @@ export default async function handler(req, res) {
       updated_at: new Date().toISOString(),
     };
 
-    const { error: updateError } = await sb
-      .from('ob_transaction_mappings')
-      .update(next)
-      .eq('id', mappingId);
+    // Which of the lines involved are Income (their month budget follows actuals)?
+    const lineIds = [mapping.item_id, next.item_id].filter(Boolean);
+    const [{ error: updateError }, { data: lineRows }] = await Promise.all([
+      sb.from('ob_transaction_mappings').update(next).eq('id', mappingId),
+      lineIds.length
+        ? sb.from('budget_items').select('id, budget_categories(name)').in('id', lineIds)
+        : Promise.resolve({ data: [] }),
+    ]);
     if (updateError) throw updateError;
+    const isIncome = (id) => (lineRows || []).some((l) => l.id === id && l.budget_categories?.name === 'Income');
 
     // A transaction counts towards a line's actual spend only while it is
     // confirmed, not ignored, and assigned to a line. Move the amount between
@@ -58,20 +56,19 @@ export default async function handler(req, res) {
 
     if (wasCounted && (!nowCounted || moved)) {
       await adjustActual(sb, mapping.month_id, mapping.item_id, -amount);
+      if (isIncome(mapping.item_id)) await syncIncomeBudget(sb, mapping.month_id, mapping.item_id, { knownIncome: true });
     }
     if (nowCounted && (!wasCounted || moved)) {
       await adjustActual(sb, mapping.month_id, next.item_id, amount);
+      if (isIncome(next.item_id)) await syncIncomeBudget(sb, mapping.month_id, next.item_id, { knownIncome: true });
     }
-    // Income lines: the month's budget follows what actually arrived.
-    if (wasCounted) await syncIncomeBudget(sb, mapping.month_id, mapping.item_id);
-    if (nowCounted) await syncIncomeBudget(sb, mapping.month_id, next.item_id);
 
     // Learn from the decision so the same payee never needs review again.
-    // (Undoing a confirmation does not create a rule.)
-    if (body.learn !== false && tx?.description) {
+    // (Undoing a confirmation removes the rule instead.)
+    if (body.learn !== false && tx.description) {
       if (nowCounted) await learnRule(sb, { description: tx.description, itemId: next.item_id, action: 'map', source: 'confirm' });
       else if (next.ignored) await learnRule(sb, { description: tx.description, action: 'ignore', source: 'skip' });
-      else if (wasCounted) await sb.from('ob_descriptor_rules').delete().eq('pattern', normaliseDescription(tx.description)); // undo
+      else if (wasCounted) await sb.from('ob_descriptor_rules').delete().eq('pattern', normaliseDescription(tx.description));
     }
 
     res.json({ success: true });

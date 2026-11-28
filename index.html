@@ -748,7 +748,8 @@ function Goals({d}){
     setSaving(false);
   };
 
-  const GoalForm=({onSave,label})=>React.createElement(Card,{className:'border-blue-200 fade-in'},
+  // Plain helper, not a component: a component declared inside Goals would be a new type on every render and remount its inputs (focus jumped on each keystroke).
+  const goalForm=(onSave,label)=>React.createElement(Card,{className:'border-blue-200 fade-in'},
     React.createElement('h3',{className:'font-semibold text-slate-700 mb-4'},label),
     React.createElement('div',{className:'grid grid-cols-1 sm:grid-cols-2 gap-3'},
       React.createElement('div',{className:'sm:col-span-2 flex gap-2'},
@@ -825,7 +826,7 @@ function Goals({d}){
         )
       )
     ),
-    showNew&&React.createElement(GoalForm,{onSave:saveNew,label:'Save Goal'}),
+    showNew&&goalForm(saveNew,'Save Goal'),
     goals.length===0&&!showNew&&React.createElement(Card,null,
       React.createElement('div',{className:'text-center py-6'},
         React.createElement('p',{className:'text-3xl mb-2'},'🎯'),
@@ -840,7 +841,7 @@ function Goals({d}){
         const priority=goal.priority||2;
         const g=GRADES[priority];
         const isEditing=editingId===goal.id;
-        if(isEditing)return React.createElement('div',{key:goal.id,className:'md:col-span-2 lg:col-span-2'},React.createElement(GoalForm,{onSave:saveEdit,label:'Save Changes'}));
+        if(isEditing)return React.createElement('div',{key:goal.id,className:'md:col-span-2 lg:col-span-2'},goalForm(saveEdit,'Save Changes'));
         return React.createElement(Card,{key:goal.id},
           React.createElement('div',{className:'flex items-start gap-3 mb-4'},
             React.createElement('div',{className:'w-12 h-12 bg-slate-100 rounded-2xl flex items-center justify-center text-2xl flex-shrink-0'},goal.emoji||'🎯'),

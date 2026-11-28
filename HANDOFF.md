@@ -52,7 +52,7 @@ Expect `200`. Open it in the browser pane and you should see the Reay Family log
 | Login (Supabase Auth email/password) | Working. Demo mode button also present. |
 | Dashboard, Budget (enter actuals per month), History, Goals, Privacy page | Deployed; page renders with no console errors; module script parses cleanly. Not clicked through while logged in during the review (Claude has no password). |
 | AI Savings Suggestion panel (`/api/ai-savings`) | **Working live.** `ANTHROPIC_API_KEY` is set in Vercel (confirmed by a real round-trip). Uses `claude-haiku-4-5-20251001`. |
-| PWA: manifest, icons, service worker | Working. Service worker is cache-first for the app shell, so **every change to `index.html` needs a `CACHE_NAME` bump in `sw.js`** (now `reay-budget-v22`). |
+| PWA: manifest, icons, service worker | Working. Service worker is cache-first for the app shell, so **every change to `index.html` needs a `CACHE_NAME` bump in `sw.js`** (now `reay-budget-v24`). |
 | Database | 5 categories, 45 active budget lines, 4 goals, 2 months (**November 2026** `start_date 2026-10-23` = baseline; **December 2026** `start_date 2026-11-25` = first live month; the three empty test months and their 120 overrides were deleted on 28 Nov), **0 actuals entered**. Bank tables exist and are empty; `ob_transaction_mappings` gained `month_id` and a unique key on `transaction_id` by migration. |
 
 ### Built, awaiting first real run
@@ -76,6 +76,11 @@ Jarryd imported the Lloyds export for 23 Oct to 27 Nov: **286 transactions**, al
 | **Resumable matching** | `ob-import` categorises at most 6 batches (120 rows) per request and returns `remaining`; the page keeps calling `{ continueMatching: true }` until 0, shows "stay on this tab", and offers "Finish matching (N not yet matched)" if the user did leave. |
 | Income guard | Claude never auto-confirms an Income line and income never becomes an AI rule: on the first import it had confirmed REAY-to-REAY transfers as Charlie's salary and rewritten the income budgets. Those 18 confirmations were reverted, the income actuals and overrides cleared; Jarryd confirms income rows by hand (his own confirmations do create rules). |
 | Categoriser brief | Now knows: Charlie's salary is the SALARIES credit near the 25th, Jarryd's arrives at month end, REAY-to-REAY transfers are neither spending nor income, card payments go to Credit Card Payments. |
+
+### Review pass 28 Nov 2026 (late)
+- **Goals form focus jump fixed.** `GoalForm` was a component declared inside `Goals`, so every keystroke created a new component type, remounted the inputs and `autoFocus` pulled the cursor back to the name box. It is now a plain render helper. Rule for this codebase: never declare a component inside another component; use a helper function that returns elements (as `section()`, `numInput()`, `lineSelect()` do).
+- **Review clicks.** The page now updates the row instantly and reloads in the background 2.5 s after the clicking pauses; suggestion groups have Confirm all. Server side, `ob-confirm` fetches the token and the mapping (with its transaction, via the FK embed) in parallel, does the income check in one query, and only syncs income budgets for Income lines. `vercel.json` pins functions to **lhr1** (London), next to the Supabase region, which cuts each database round trip from ~90 ms to ~10 ms for every route.
+- Checked and clean: Budget page inline editors, Dashboard, Plan and Banking helpers (all plain functions). The Privacy page declares small components inline but has no inputs, so it is harmless.
 
 ### Built 28 Nov 2026 (second build), awaiting first real run
 | Area | Status |
