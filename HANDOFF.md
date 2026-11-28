@@ -79,7 +79,7 @@ Expect `200`. Open it in the browser pane and you should see the Reay Family log
 | Login (Supabase Auth email/password) | Working. Demo mode button also present. |
 | Dashboard, Budget (enter actuals per month), History, Goals, Privacy page | Deployed; page renders with no console errors; module script parses cleanly. Not clicked through while logged in during the review (Claude has no password). |
 | AI Savings Suggestion panel (`/api/ai-savings`) | **Working live.** `ANTHROPIC_API_KEY` is set in Vercel (confirmed by a real round-trip). Uses `claude-haiku-4-5-20251001`. |
-| PWA: manifest, icons, service worker | Working. Service worker is cache-first for the app shell, so **every change to `index.html` needs a `CACHE_NAME` bump in `sw.js`** (now `reay-budget-v30`). |
+| PWA: manifest, icons, service worker | Working. Service worker is cache-first for the app shell, so **every change to `index.html` needs a `CACHE_NAME` bump in `sw.js`** (now `reay-budget-v31`). |
 | Database | 5 categories, 45 active budget lines, 4 goals, 2 months (**November 2026** `start_date 2026-10-23` = baseline; **December 2026** `start_date 2026-11-25` = first live month; the three empty test months and their 120 overrides were deleted on 28 Nov), **0 actuals entered**. Bank tables exist and are empty; `ob_transaction_mappings` gained `month_id` and a unique key on `transaction_id` by migration. |
 
 ### Built, awaiting first real run
@@ -118,7 +118,7 @@ Jarryd imported the Lloyds export for 23 Oct to 27 Nov: **286 transactions**, al
 ### Not working / parked
 | Area | Status |
 |---|---|
-| Open banking (Enable Banking → Lloyds) | Parked by decision. Env vars not set; `/api/ob-institutions` returns "Missing Enable Banking config". Panel in the Banking tab is collapsed and labelled parked. |
+| Open banking (Enable Banking → Lloyds) | **Being switched on (28 Nov evening).** Code ready: the API pull and the CSV import now dedupe against each other (date + amount + normalised description), the pull creates months forward, the connect panel is live copy. Waiting on Jarryd: Enable Banking app + keys in Vercel (`OPEN_BANKING_SETUP.md`). |
 | AI monthly review | Not built. |
 | Add/edit budget lines in the UI | Not built. Lines are changed directly in the database (Supabase MCP). |
 

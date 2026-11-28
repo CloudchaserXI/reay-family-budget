@@ -1241,9 +1241,9 @@ function Banking({d,session}){
     !demoMode&&!obStatus?.connected&&React.createElement('div',{className:'bg-slate-50 border border-slate-200 rounded-lg p-4'},
       React.createElement('button',{onClick:()=>setShowConnect(!showConnect),className:'text-sm font-medium text-slate-600 hover:text-slate-800 flex items-center gap-2'},(showConnect?'▾':'▸')+' Connect a bank directly (open banking)'),
       showConnect&&React.createElement('div',{className:'mt-4 text-center'},
-        React.createElement('p',{className:'text-slate-500 text-sm mb-4'},'Parked: Enable Banking is coded but not configured. Until it is, use the statement import above.'),
+        React.createElement('p',{className:'text-slate-500 text-sm mb-4'},'Connects through Enable Banking (read-only). Pick Lloyds, approve access at the bank, and transactions arrive daily without a CSV. If the bank list says unavailable, the Enable Banking keys are not yet set in Vercel.'),
         React.createElement('select',{value:selectedBank,onChange:e=>setSelectedBank(e.target.value),className:'border border-slate-300 rounded-lg px-4 py-2.5 text-sm text-slate-700 w-full max-w-sm mx-auto mb-3 block bg-white'},
-          React.createElement('option',{value:''},institutions.length?'Choose your bank…':'Bank list unavailable'),
+          React.createElement('option',{value:''},institutions.length?'Choose your bank…':'Bank list unavailable (keys not set yet)'),
           institutions.map(b=>React.createElement('option',{key:b.id,value:b.id},b.name))
         ),
         React.createElement('button',{onClick:handleConnect,disabled:connecting||!selectedBank,className:'bg-navy-800 hover:bg-navy-900 disabled:opacity-50 text-white px-6 py-2.5 rounded-lg font-medium transition-colors'},connecting?'Connecting...':'Connect Bank')

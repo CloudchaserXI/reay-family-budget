@@ -214,3 +214,22 @@ export async function syncIncomeBudget(sb, monthId, itemId, { knownIncome = fals
     .upsert({ month_id: monthId, item_id: itemId, budget_amount: amount }, { onConflict: 'month_id,item_id' });
   if (error) throw error;
 }
+
+// Keys of the user's stored transactions from OTHER sources, so a line that came
+// in by CSV is not stored again when the bank API delivers it (and the reverse).
+// Key = date | absolute amount | description with digits and punctuation stripped.
+export function crossSourceKey(dateStr, amount, description) {
+  const desc = String(description || '').toUpperCase().replace(/[^A-Z0-9&]+/g, ' ').split(' ').filter((t) => t && !/\d/.test(t)).join(' ').trim();
+  return `${dateStr}|${Math.abs(parseFloat(amount) || 0).toFixed(2)}|${desc}`;
+}
+export async function crossSourceKeys(sb, userId, { excludePrefix, fromDate }) {
+  let q = sb.from('ob_transactions').select('provider_transaction_id, transaction_date, amount, description').eq('user_id', userId);
+  if (fromDate) q = q.gte('transaction_date', fromDate);
+  const { data } = await q;
+  const keys = new Set();
+  for (const t of data || []) {
+    if (excludePrefix && String(t.provider_transaction_id).startsWith(excludePrefix)) continue;
+    keys.add(crossSourceKey(t.transaction_date, t.amount, t.description));
+  }
+  return keys;
+}

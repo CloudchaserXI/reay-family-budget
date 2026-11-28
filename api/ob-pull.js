@@ -1,4 +1,4 @@
-import { eb, createSupabase, monthIdFor } from './_enablebanking.js';
+import { eb, createSupabase, monthIdFor, ensureMonthsThrough, crossSourceKeys, crossSourceKey } from './_enablebanking.js';
 import { categoriseTransactions } from './_categorise.js';
 
 // Pulls transactions from Enable Banking for every connected user, stores them,
@@ -126,8 +126,15 @@ export default async function handler(req, res) {
         await sb.from('ob_connections').update({ status: 'expired' }).eq('user_id', userId);
       }
 
-      // Anything dated before the first budget month is pre-history: skip it.
-      allTransactions = allTransactions.filter((t) => monthIdFor(months, t.transaction_date));
+      // Lines already imported from a statement CSV must not be stored twice.
+      const csvKeys = await crossSourceKeys(sb, userId, { excludePrefix: null, fromDate });
+      const before = allTransactions.length;
+      allTransactions = allTransactions.filter((t) => !csvKeys.has(crossSourceKey(t.transaction_date, t.amount, t.description)));
+      if (before !== allTransactions.length) console.log(`Skipped ${before - allTransactions.length} lines already held from a CSV import`);
+      // Create months forward as far as the newest line, then drop pre-history.
+      const newest = allTransactions.reduce((m, t) => (t.transaction_date > m ? t.transaction_date : m), '');
+      const monthsNow = newest ? await ensureMonthsThrough(sb, newest) : months;
+      allTransactions = allTransactions.filter((t) => monthIdFor(monthsNow, t.transaction_date));
       if (allTransactions.length === 0) continue;
 
       const { error: upsertError, data: savedTransactions } = await sb
