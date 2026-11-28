@@ -215,11 +215,12 @@ export async function gatherPlanInput(sb, monthId) {
   return {
     today: new Date().toISOString().slice(0, 10),
     emergency_cover: { ...essentials, emergency_fund_saved: efSaved, months_covered: monthsCovered, current_tier_months: tier, current_tier_target: tier ? money(tier * essentials.monthly_essentials) : null, phase },
+    // (the Emergency Fund's "target" in goals[] below is overridden with the tier target)
     plan_month: linesFor(planMonth),
     prior_month: linesFor(priorMonth),
     goals: (goals || [])
       .filter((g) => g.is_active !== false)
-      .map((g) => ({ goal_id: g.id, name: g.name, kind: g.goal_type === 'spend' ? 'paying off' : 'saving up', priority: PRIORITY[g.priority] || 'Should', target: money(g.target_amount), [g.goal_type === 'spend' ? 'paid_so_far' : 'saved_so_far']: money(g.current_amount), target_date: g.target_date })),
+      .map((g) => ({ goal_id: g.id, name: g.name, kind: g.goal_type === 'spend' ? 'paying off' : 'saving up', priority: PRIORITY[g.priority] || 'Should', target: /emergency/i.test(g.name) && tier ? money(tier * essentials.monthly_essentials) : money(g.target_amount), [g.goal_type === 'spend' ? 'paid_so_far' : 'saved_so_far']: money(g.current_amount), target_date: g.target_date })),
     debts: (debts || []).map((d) => ({ debt_id: d.id, name: d.name, balance: money(d.balance), apr_percent: d.apr === null ? null : Number(d.apr), min_payment: d.min_payment === null ? null : money(d.min_payment) })),
     savings: (() => {
       const snap = (savingsRows || [])[0];

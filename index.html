@@ -974,7 +974,7 @@ function Goals({d}){
       React.createElement('div',{className:'sm:col-span-2 grid grid-cols-2 gap-1.5'},
         ...[['save','Saving up','Money stays in the savings account until it is spent. Progress is what is saved.'],['spend','Paying off','Paid in instalments before the date (flights, a builder). Money leaves. Progress is what is paid.']].map(([v,l,d])=>React.createElement('button',{key:v,type:'button',onClick:()=>setForm({...form,type:v}),className:`text-left px-3 py-2 rounded-xl border transition-colors ${(form.type||'save')===v?'bg-navy-50 border-navy-300 ring-1 ring-inset ring-navy-200':'bg-white border-slate-200 hover:border-slate-300'}`},React.createElement('p',{className:'text-sm font-semibold text-slate-700'},l),React.createElement('p',{className:'text-[11px] text-slate-400 leading-snug'},d)))
       ),
-      React.createElement('input',{type:'number',placeholder:(form.type==='spend'?'Total cost £':'Target amount £'),className:'border border-slate-200 rounded-xl px-3 py-2.5 text-sm',value:form.target||'',onChange:e=>setForm({...form,target:e.target.value})}),
+      /emergency/i.test(form.name||'')?React.createElement('div',{className:'border border-slate-200 rounded-xl px-3 py-2.5 text-xs text-slate-400 bg-slate-50'},'Target is worked out from a month of essentials (3, then 6, then 12 months)'):React.createElement('input',{type:'number',placeholder:(form.type==='spend'?'Total cost £':'Target amount £'),className:'border border-slate-200 rounded-xl px-3 py-2.5 text-sm',value:form.target||'',onChange:e=>setForm({...form,target:e.target.value})}),
       React.createElement('input',{type:'number',placeholder:(form.type==='spend'?'Paid so far £':'Saved so far £'),className:'border border-slate-200 rounded-xl px-3 py-2.5 text-sm',value:form.current||'',onChange:e=>setForm({...form,current:e.target.value})}),
       React.createElement('div',{className:'sm:col-span-2'},
         React.createElement('label',{className:'block text-xs text-slate-400 mb-1'},'Target date (optional)'),
@@ -1049,8 +1049,10 @@ function Goals({d}){
     ),
     React.createElement('div',{className:'grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4'},
       ...goals.map(goal=>{
-        const prog=goal.target_amount>0?Math.min((goal.current_amount/goal.target_amount)*100,100):0;
-        const rem=Math.max(parseFloat(goal.target_amount)-parseFloat(goal.current_amount),0);
+        const isEF=/emergency/i.test(goal.name)&&ess>0;
+        const tgt=isEF?Math.round(coverTier((parseFloat(goal.current_amount)||0)/ess)*ess):parseFloat(goal.target_amount)||0;
+        const prog=tgt>0?Math.min((goal.current_amount/tgt)*100,100):0;
+        const rem=Math.max(tgt-parseFloat(goal.current_amount),0);
         const priority=goal.priority||2;
         const g=GRADES[priority];
         const isEditing=editingId===goal.id;
@@ -1077,7 +1079,7 @@ function Goals({d}){
           ),
           React.createElement('div',{className:'flex justify-between text-sm mb-4'},
             React.createElement('div',null,React.createElement('p',{className:'text-xs text-slate-400'},isSpend(goal)?'Paid':'Saved'),React.createElement('p',{className:'font-bold text-emerald-600'},gbp(goal.current_amount))),
-            React.createElement('div',{className:'text-right'},React.createElement('p',{className:'text-xs text-slate-400'},isSpend(goal)?'Total cost':'Target'),React.createElement('p',{className:'font-bold text-slate-700'},gbp(goal.target_amount)))
+            React.createElement('div',{className:'text-right'},React.createElement('p',{className:'text-xs text-slate-400'},isSpend(goal)?'Total cost':(isEF?'Target (3 / 6 / 12 months of essentials)':'Target')),React.createElement('p',{className:'font-bold text-slate-700'},gbp(tgt)))
           ),
           confirmDelete===goal.id
             ?React.createElement('div',{className:'flex gap-2 items-center bg-red-50 rounded-xl p-3'},
