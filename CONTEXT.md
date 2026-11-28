@@ -32,7 +32,7 @@ Budget Tool/
 ├── sw.js               ← Service worker (bump CACHE_NAME on every index.html change)
 ├── manifest.json, icons/, icon.svg  ← PWA
 ├── api/                ← Vercel serverless functions: ob-import (CSV statements), ob-confirm,
-│                          ob-* (parked Enable Banking pull), ai-savings; _statement.js parser,
+│                          ob-* (parked Enable Banking pull), plan (AI monthly plan), ai-savings; _statement.js parser,
 │                          _categorise.js Claude matcher, _enablebanking.js shared helpers
 ├── vercel.json         ← SPA rewrite + daily cron
 ├── package.json        ← supabase-js for the api/ functions only

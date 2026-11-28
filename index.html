@@ -1102,13 +1102,13 @@ function Plan({d,session}){
   const generate=async()=>{
     if(!selectedMonth)return;if(isDemo){setError('Plans need a real sign-in: the demo account has no data to plan with.');return;}
     setGenerating(true);setError('');setNotice('');
-    try{const res=await fetch('/api/plan-generate',{method:'POST',headers:authHeaders,body:JSON.stringify({monthId:selectedMonth.id})});const data=await res.json();if(!res.ok)throw new Error(data.error||('Failed: '+res.status));await refresh();setNotice('Plan generated. Edit any figure, then confirm.');}
+    try{const res=await fetch('/api/plan',{method:'POST',headers:authHeaders,body:JSON.stringify({action:'generate',monthId:selectedMonth.id})});const data=await res.json();if(!res.ok)throw new Error(data.error||('Failed: '+res.status));await refresh();setNotice('Plan generated. Edit any figure, then confirm.');}
     catch(err){setError(err.message);}finally{setGenerating(false);}
   };
   const confirmPlan=async()=>{
     if(!draft||!selectedMonth)return;if(!confirm('Confirm this plan? Budget changes apply to '+selectedMonth.month_label+', goal allocations are added to the goals and debt payments come off the balances.'))return;
     setConfirming(true);setError('');setNotice('');
-    try{const res=await fetch('/api/plan-confirm',{method:'POST',headers:authHeaders,body:JSON.stringify({monthId:selectedMonth.id,plan:draft})});const data=await res.json();if(!res.ok)throw new Error(data.error||('Failed: '+res.status));await refresh();setNotice('Plan confirmed: '+data.applied.budget_changes+' budget change'+(data.applied.budget_changes===1?'':'s')+', '+data.applied.goals+' goal allocation'+(data.applied.goals===1?'':'s')+', '+data.applied.debts+' debt payment'+(data.applied.debts===1?'':'s')+' applied.');}
+    try{const res=await fetch('/api/plan',{method:'POST',headers:authHeaders,body:JSON.stringify({action:'confirm',monthId:selectedMonth.id,plan:draft})});const data=await res.json();if(!res.ok)throw new Error(data.error||('Failed: '+res.status));await refresh();setNotice('Plan confirmed: '+data.applied.budget_changes+' budget change'+(data.applied.budget_changes===1?'':'s')+', '+data.applied.goals+' goal allocation'+(data.applied.goals===1?'':'s')+', '+data.applied.debts+' debt payment'+(data.applied.debts===1?'':'s')+' applied.');}
     catch(err){setError(err.message);}finally{setConfirming(false);}
   };
   const setNum=(path,i,key,val)=>{const next=JSON.parse(JSON.stringify(draft));next[path][i][key]=val===''?'':parseFloat(val);setDraft(next);};
@@ -1130,7 +1130,7 @@ function Plan({d,session}){
   const checkIn=async()=>{
     if(!selectedMonth)return;if(isDemo){setError('The check-in needs a real sign-in.');return;}
     setChecking(true);setError('');
-    try{const res=await fetch('/api/plan-checkin',{method:'POST',headers:authHeaders,body:JSON.stringify({monthId:selectedMonth.id})});const data=await res.json();if(!res.ok)throw new Error(data.error||('Failed: '+res.status));setCheckin(data);}
+    try{const res=await fetch('/api/plan',{method:'POST',headers:authHeaders,body:JSON.stringify({action:'checkin',monthId:selectedMonth.id})});const data=await res.json();if(!res.ok)throw new Error(data.error||('Failed: '+res.status));setCheckin(data);}
     catch(err){setError(err.message);}finally{setChecking(false);}
   };
   const removeDebt=async id=>{if(!confirm('Remove this debt from the plan? (It is marked inactive, not deleted.)'))return;await sb.from('budget_debts').update({is_active:false}).eq('id',id);await refresh();};
