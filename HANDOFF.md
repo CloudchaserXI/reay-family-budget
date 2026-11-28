@@ -52,7 +52,7 @@ Expect `200`. Open it in the browser pane and you should see the Reay Family log
 | Login (Supabase Auth email/password) | Working. Demo mode button also present. |
 | Dashboard, Budget (enter actuals per month), History, Goals, Privacy page | Deployed; page renders with no console errors; module script parses cleanly. Not clicked through while logged in during the review (Claude has no password). |
 | AI Savings Suggestion panel (`/api/ai-savings`) | **Working live.** `ANTHROPIC_API_KEY` is set in Vercel (confirmed by a real round-trip). Uses `claude-haiku-4-5-20251001`. |
-| PWA: manifest, icons, service worker | Working. Service worker is cache-first for the app shell, so **every change to `index.html` needs a `CACHE_NAME` bump in `sw.js`** (now `reay-budget-v24`). |
+| PWA: manifest, icons, service worker | Working. Service worker is cache-first for the app shell, so **every change to `index.html` needs a `CACHE_NAME` bump in `sw.js`** (now `reay-budget-v25`). |
 | Database | 5 categories, 45 active budget lines, 4 goals, 2 months (**November 2026** `start_date 2026-10-23` = baseline; **December 2026** `start_date 2026-11-25` = first live month; the three empty test months and their 120 overrides were deleted on 28 Nov), **0 actuals entered**. Bank tables exist and are empty; `ob_transaction_mappings` gained `month_id` and a unique key on `transaction_id` by migration. |
 
 ### Built, awaiting first real run
@@ -155,7 +155,7 @@ Each item has a "done when" so the next session can pick one and finish it.
 
 **P1 — make the budget usable day to day**
 - [ ] **Clean the budget lines** with Jarryd (section 6). Done when: category totals are agreed, the plan is not in deficit, and `DESKTOP_CONTEXT.md` matches the DB.
-- [ ] **Add/edit/retire budget lines in the UI.** Needs: add line to a category, rename, change master amount, deactivate (`is_active = false`, keep history), reorder. Respect `is_locked`. Done when: Jarryd can load a Home-project debit-order table without Claude touching the DB.
+- [ ] **Add/edit/retire budget lines in the UI.** Partly done 28 Nov 2026: the review dropdown in the Banking tab has "+ New budget line…" (name, category, monthly budget; creates and selects it). Still needed: change master amount, deactivate, reorder, respect `is_locked` (rename exists inline on the Budget page). Done when: Jarryd can load a Home-project debit-order table without Claude touching the DB.
 - [x] **Descriptor → line rules** built 28 Nov 2026 (see section 2). Still to prove: a second month's import of the same direct debits needs no review. Follow-up: a small "Rules" list in the Banking tab to see and delete rules.
 - [x] **Plan tab** built 28 Nov 2026 (see section 2). Follow-ups once it has run on real data: show the confirmed plan's headline on the Dashboard; let a confirmed plan be reopened safely (would need to reverse the applied goal/debt changes); "mark transfer done" per allocation if confirming before the money moves turns out to be the wrong moment.
 - [ ] Payday-month awareness in the import: show which budget month each pending row will land in, and warn when an export contains nothing after the cut-off.

@@ -982,6 +982,20 @@ function Banking({d,session}){
     finally{setBusyId(null);}
   };
   const[busyGroup,setBusyGroup]=useState(null);
+  // "+ New budget line…" from the review dropdown: creates the line and selects it for that row.
+  const[newLineFor,setNewLineFor]=useState(null);const[newLine,setNewLine]=useState({name:'',category_id:'',budget:''});const[creatingLine,setCreatingLine]=useState(false);
+  const openNewLine=m=>{const variable=categories.find(c=>c.name==='Variable');setNewLine({name:'',category_id:variable?String(variable.id):'',budget:''});setNewLineFor(m.id);};
+  const createLine=async m=>{
+    const name=newLine.name.trim();const catId=parseInt(newLine.category_id,10);if(!name||!catId)return;
+    setCreatingLine(true);setError('');
+    try{
+      const existing=items.filter(i=>i.category_id===catId);
+      const{data,error:insErr}=await sb.from('budget_items').insert({name,category_id:catId,budget_amount:parseFloat(newLine.budget)||0,sort_order:existing.length+1,is_active:true}).select().single();
+      if(insErr)throw insErr;
+      await refresh();setAssign(a=>({...a,[m.id]:data.id}));setNewLineFor(null);
+    }catch(err){setError('Could not create line: '+err.message);}
+    finally{setCreatingLine(false);}
+  };
   // Confirms every pending row in a suggestion group with its suggested line, a few at a time.
   const confirmGroup=async(itemId,rows)=>{
     const targets=rows.filter(m=>m.item_id&&!m.confirmed&&!m.ignored);if(!targets.length)return;
@@ -1002,8 +1016,9 @@ function Banking({d,session}){
   const confirmedByItem=groupByItem(confirmedTxns);
   const hasData=demoMode||obStatus?.connected||txnsToUse.length>0;
   const fmtDate=s=>{try{return new Date(s+(s.length===10?'T00:00:00':'')).toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'})}catch(_){return s}};
-  const lineSelect=m=>React.createElement('select',{value:assign[m.id]!==undefined?(assign[m.id]||''):(m.item_id||''),onChange:e=>setAssign({...assign,[m.id]:e.target.value?parseInt(e.target.value,10):null}),className:'border border-slate-300 rounded-lg px-2 py-1.5 text-xs text-slate-700 w-full bg-white'},
+  const lineSelect=m=>React.createElement('select',{value:assign[m.id]!==undefined?(assign[m.id]||''):(m.item_id||''),onChange:e=>{if(e.target.value==='__new__'){openNewLine(m);return;}setAssign({...assign,[m.id]:e.target.value?parseInt(e.target.value,10):null});},className:'border border-slate-300 rounded-lg px-2 py-1.5 text-xs text-slate-700 w-full bg-white'},
     React.createElement('option',{value:''},'Choose budget line…'),
+    React.createElement('option',{value:'__new__'},'+ New budget line…'),
     ...categories.map(c=>React.createElement('optgroup',{key:c.id,label:c.name},...items.filter(i=>i.category_id===c.id&&i.is_active!==false).map(i=>React.createElement('option',{key:i.id,value:i.id},i.name))))
   );
   return React.createElement('div',{className:'fade-in space-y-6'},
@@ -1092,6 +1107,12 @@ function Banking({d,session}){
               lineSelect(m),
               React.createElement('button',{onClick:()=>confirmMapping(m),disabled:busyId===m.id,className:'bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-emerald-700 border border-emerald-200 px-4 py-1.5 rounded-lg text-xs font-medium transition-colors'},busyId===m.id?'Saving…':'✓ Confirm'),
               React.createElement('button',{onClick:()=>skipMapping(m),disabled:busyId===m.id,className:'bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-600 border border-slate-300 px-4 py-1.5 rounded-lg text-xs font-medium transition-colors'},'Skip')
+            ),
+            newLineFor===m.id&&React.createElement('div',{className:'mt-2 grid grid-cols-2 sm:grid-cols-4 gap-2 items-end bg-slate-50 border border-slate-200 rounded-lg p-3'},
+              React.createElement('div',{className:'col-span-2 sm:col-span-1'},React.createElement('label',{className:'block text-xs text-slate-500 mb-1'},'New line name'),React.createElement('input',{value:newLine.name,onChange:e=>setNewLine({...newLine,name:e.target.value}),placeholder:'Takeaways',autoFocus:true,className:'w-full border border-slate-300 rounded-lg px-2 py-1.5 text-sm'})),
+              React.createElement('div',null,React.createElement('label',{className:'block text-xs text-slate-500 mb-1'},'Category'),React.createElement('select',{value:newLine.category_id,onChange:e=>setNewLine({...newLine,category_id:e.target.value}),className:'w-full border border-slate-300 rounded-lg px-2 py-1.5 text-sm bg-white'},...categories.map(c=>React.createElement('option',{key:c.id,value:c.id},c.name)))),
+              React.createElement('div',null,React.createElement('label',{className:'block text-xs text-slate-500 mb-1'},'Monthly budget £'),React.createElement('input',{type:'number',step:'1',value:newLine.budget,onChange:e=>setNewLine({...newLine,budget:e.target.value}),placeholder:'0',className:'w-full border border-slate-300 rounded-lg px-2 py-1.5 text-sm'})),
+              React.createElement('div',{className:'flex gap-2 justify-end col-span-2 sm:col-span-1'},React.createElement('button',{onClick:()=>setNewLineFor(null),className:'text-sm text-slate-500 px-3 py-1.5'},'Cancel'),React.createElement('button',{onClick:()=>createLine(m),disabled:creatingLine||!newLine.name.trim(),className:'bg-navy-800 text-white text-sm px-4 py-1.5 rounded-lg disabled:opacity-50'},creatingLine?'Creating…':'Create & select'))
             ),
             React.createElement('p',{className:'text-xs text-slate-400 mt-2'},m.confidence>0?'Match confidence '+(m.confidence*100).toFixed(0)+'%':'Not matched automatically')
           ))
