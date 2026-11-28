@@ -860,23 +860,26 @@ function Goals({d}){
   const[withdrawalAmount,setWithdrawalAmount]=useState('');
   const[withdrawalBreakdown,setWithdrawalBreakdown]=useState(null);
 
-  const totalSaved=goals.reduce((s,g)=>s+parseFloat(g.current_amount),0);
-  const totalTarget=goals.reduce((s,g)=>s+parseFloat(g.target_amount),0);
+  const isSpend=g=>(g.goal_type||'save')==='spend';
+  const saveGoals=goals.filter(g=>!isSpend(g)),spendGoals=goals.filter(isSpend);
+  const totalSaved=saveGoals.reduce((s,g)=>s+parseFloat(g.current_amount),0);
+  const payingTotal=spendGoals.reduce((s,g)=>s+parseFloat(g.target_amount),0),paidTotal=spendGoals.reduce((s,g)=>s+parseFloat(g.current_amount),0);
+  const totalTarget=saveGoals.reduce((s,g)=>s+parseFloat(g.target_amount),0);
   const overall=totalTarget>0?(totalSaved/totalTarget)*100:0;
 
-  const openNew=()=>{setForm({emoji:'🎯',name:'',target:'',current:'0',date:'',priority:2});setShowNew(true);setEditingId(null);};
-  const openEdit=g=>{setForm({emoji:g.emoji||'🎯',name:g.name,target:g.target_amount,current:g.current_amount,date:g.target_date||'',priority:g.priority||2});setEditingId(g.id);setShowNew(false);};
+  const openNew=()=>{setForm({emoji:'🎯',name:'',target:'',current:'0',date:'',priority:2,type:'save'});setShowNew(true);setEditingId(null);};
+  const openEdit=g=>{setForm({emoji:g.emoji||'🎯',name:g.name,target:g.target_amount,current:g.current_amount,date:g.target_date||'',priority:g.priority||2,type:g.goal_type||'save'});setEditingId(g.id);setShowNew(false);};
   const cancel=()=>{setShowNew(false);setEditingId(null);setForm({});};
 
   const saveNew=async()=>{
     if(!form.name?.trim())return;
     setSaving(true);
-    await sb.from('budget_goals').insert({name:form.name.trim(),target_amount:parseFloat(form.target)||0,current_amount:parseFloat(form.current)||0,emoji:form.emoji||'🎯',target_date:form.date||null,priority:form.priority||2,sort_order:goals.length+1});
+    await sb.from('budget_goals').insert({name:form.name.trim(),target_amount:parseFloat(form.target)||0,current_amount:parseFloat(form.current)||0,emoji:form.emoji||'🎯',target_date:form.date||null,priority:form.priority||2,goal_type:form.type||'save',sort_order:goals.length+1});
     await refresh();setSaving(false);cancel();
   };
   const saveEdit=async()=>{
     setSaving(true);
-    await sb.from('budget_goals').update({name:form.name?.trim()||'Goal',target_amount:parseFloat(form.target)||0,current_amount:parseFloat(form.current)||0,emoji:form.emoji||'🎯',target_date:form.date||null,priority:form.priority||2}).eq('id',editingId);
+    await sb.from('budget_goals').update({name:form.name?.trim()||'Goal',target_amount:parseFloat(form.target)||0,current_amount:parseFloat(form.current)||0,emoji:form.emoji||'🎯',target_date:form.date||null,priority:form.priority||2,goal_type:form.type||'save'}).eq('id',editingId);
     await refresh();setSaving(false);cancel();
   };
   const deleteGoal=async id=>{
@@ -887,7 +890,7 @@ function Goals({d}){
 
   const calculateWithdrawal=(amount)=>{
     if(!amount||amount<=0)return null;
-    const goalsByPriority=[...goals].sort((a,b)=>(b.priority||2)-(a.priority||2)).map(g=>({...g,available:Math.max(0,g.current_amount)}));
+    const goalsByPriority=[...saveGoals].sort((a,b)=>(b.priority||2)-(a.priority||2)).map(g=>({...g,available:Math.max(0,g.current_amount)}));
     const breakdown=[];
     let remaining=amount;
     for(const g of goalsByPriority){
@@ -940,8 +943,11 @@ function Goals({d}){
         React.createElement('input',{placeholder:'Emoji',className:'w-16 border border-slate-200 rounded-xl px-3 py-2.5 text-sm text-center',value:form.emoji||'',onChange:e=>setForm({...form,emoji:e.target.value})}),
         React.createElement('input',{placeholder:'Goal name',className:'flex-1 border border-slate-200 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-navy-300',value:form.name||'',onChange:e=>setForm({...form,name:e.target.value}),autoFocus:true})
       ),
-      React.createElement('input',{type:'number',placeholder:'Target amount £',className:'border border-slate-200 rounded-xl px-3 py-2.5 text-sm',value:form.target||'',onChange:e=>setForm({...form,target:e.target.value})}),
-      React.createElement('input',{type:'number',placeholder:'Amount saved so far £',className:'border border-slate-200 rounded-xl px-3 py-2.5 text-sm',value:form.current||'',onChange:e=>setForm({...form,current:e.target.value})}),
+      React.createElement('div',{className:'sm:col-span-2 grid grid-cols-2 gap-1.5'},
+        ...[['save','Saving up','Money stays in the savings account until it is spent. Progress is what is saved.'],['spend','Paying off','Paid in instalments before the date (flights, a builder). Money leaves. Progress is what is paid.']].map(([v,l,d])=>React.createElement('button',{key:v,type:'button',onClick:()=>setForm({...form,type:v}),className:`text-left px-3 py-2 rounded-xl border transition-colors ${(form.type||'save')===v?'bg-navy-50 border-navy-300 ring-1 ring-inset ring-navy-200':'bg-white border-slate-200 hover:border-slate-300'}`},React.createElement('p',{className:'text-sm font-semibold text-slate-700'},l),React.createElement('p',{className:'text-[11px] text-slate-400 leading-snug'},d)))
+      ),
+      React.createElement('input',{type:'number',placeholder:(form.type==='spend'?'Total cost £':'Target amount £'),className:'border border-slate-200 rounded-xl px-3 py-2.5 text-sm',value:form.target||'',onChange:e=>setForm({...form,target:e.target.value})}),
+      React.createElement('input',{type:'number',placeholder:(form.type==='spend'?'Paid so far £':'Saved so far £'),className:'border border-slate-200 rounded-xl px-3 py-2.5 text-sm',value:form.current||'',onChange:e=>setForm({...form,current:e.target.value})}),
       React.createElement('div',{className:'sm:col-span-2'},
         React.createElement('label',{className:'block text-xs text-slate-400 mb-1'},'Target date (optional)'),
         React.createElement('input',{type:'date',className:'border border-slate-200 rounded-xl px-3 py-2.5 text-sm text-slate-600 w-full',value:form.date||'',onChange:e=>setForm({...form,date:e.target.value})})
@@ -974,7 +980,7 @@ function Goals({d}){
     ),
     React.createElement('div',{className:'bg-navy-800 text-white rounded-2xl p-5'},
       React.createElement('div',{className:'flex flex-wrap items-start justify-between gap-4 mb-4'},
-        React.createElement('div',null,React.createElement('p',{className:'text-blue-300 text-xs font-semibold uppercase tracking-wide'},'Total Saved'),React.createElement('p',{className:'text-3xl font-bold mt-1'},gbp(totalSaved)),React.createElement('p',{className:'text-blue-300 text-sm'},`of ${gbp(totalTarget)} target`)),
+        React.createElement('div',null,React.createElement('p',{className:'text-blue-300 text-xs font-semibold uppercase tracking-wide'},'Saved up (in the savings account)'),React.createElement('p',{className:'text-3xl font-bold mt-1'},gbp(totalSaved)),spendGoals.length>0&&React.createElement('p',{className:'text-blue-300 text-xs mt-1'},'Paying off: '+gbp(paidTotal)+' of '+gbp(payingTotal)+' across '+spendGoals.length+' goal'+(spendGoals.length===1?'':'s')),React.createElement('p',{className:'text-blue-300 text-sm'},`of ${gbp(totalTarget)} target`)),
         React.createElement('div',{className:'text-right'},React.createElement('p',{className:'text-blue-300 text-xs font-semibold uppercase tracking-wide'},'Goals'),React.createElement('p',{className:'text-2xl font-bold mt-1'},goals.length),React.createElement('p',{className:'text-blue-300 text-sm'},`${goals.filter(g=>g.current_amount>=g.target_amount).length} completed`))
       ),
       React.createElement('div',{className:'bg-white/20 rounded-full h-3 overflow-hidden'},
@@ -1035,7 +1041,8 @@ function Goals({d}){
               ),
               React.createElement('div',{className:'flex flex-wrap items-center gap-2 mt-0.5'},
                 goal.target_date&&React.createElement('p',{className:'text-xs text-slate-400'},`By ${new Date(goal.target_date).toLocaleDateString('en-GB',{month:'short',year:'numeric'})}`),
-                rem>0&&React.createElement(Badge,{color:'navy'},`${gbp(rem)} to go`)
+                React.createElement(Badge,{color:'slate'},isSpend(goal)?'paying off':'saving up'),
+                rem>0&&React.createElement(Badge,{color:'navy'},`${gbp(rem)} ${isSpend(goal)?'to pay':'to save'}`)
               )
             ),
             React.createElement('span',{className:`text-lg font-bold ${prog>=100?'text-emerald-500':'text-navy-700'}`},`${prog.toFixed(0)}%`)
@@ -1044,8 +1051,8 @@ function Goals({d}){
             React.createElement('div',{className:'h-3 rounded-full transition-all',style:{width:`${prog}%`,background:prog>=100?'#10B981':'linear-gradient(90deg,#1B3A6B,#2563EB)'}})
           ),
           React.createElement('div',{className:'flex justify-between text-sm mb-4'},
-            React.createElement('div',null,React.createElement('p',{className:'text-xs text-slate-400'},'Saved'),React.createElement('p',{className:'font-bold text-emerald-600'},gbp(goal.current_amount))),
-            React.createElement('div',{className:'text-right'},React.createElement('p',{className:'text-xs text-slate-400'},'Target'),React.createElement('p',{className:'font-bold text-slate-700'},gbp(goal.target_amount)))
+            React.createElement('div',null,React.createElement('p',{className:'text-xs text-slate-400'},isSpend(goal)?'Paid':'Saved'),React.createElement('p',{className:'font-bold text-emerald-600'},gbp(goal.current_amount))),
+            React.createElement('div',{className:'text-right'},React.createElement('p',{className:'text-xs text-slate-400'},isSpend(goal)?'Total cost':'Target'),React.createElement('p',{className:'font-bold text-slate-700'},gbp(goal.target_amount)))
           ),
           confirmDelete===goal.id
             ?React.createElement('div',{className:'flex gap-2 items-center bg-red-50 rounded-xl p-3'},
@@ -1192,9 +1199,9 @@ function Banking({d,session}){
     finally{setBusyGroup(null);}
   };
   const[goalFor,setGoalFor]=useState({});
-  const goalSelect=m=>React.createElement('select',{value:goalFor[m.id]!==undefined?(goalFor[m.id]||''):(m.goal_id||''),onChange:e=>setGoalFor({...goalFor,[m.id]:e.target.value?parseInt(e.target.value,10):null}),title:'Spent from a savings goal? Confirming then reduces that goal\'s saved figure.',className:'border border-slate-300 rounded-lg px-2 py-1.5 text-xs text-slate-500 bg-white'},
+  const goalSelect=m=>React.createElement('select',{value:goalFor[m.id]!==undefined?(goalFor[m.id]||''):(m.goal_id||''),onChange:e=>setGoalFor({...goalFor,[m.id]:e.target.value?parseInt(e.target.value,10):null}),title:'Part of a goal? A payment towards a paying-off goal advances it; spending from a saving-up goal reduces what is saved.',className:'border border-slate-300 rounded-lg px-2 py-1.5 text-xs text-slate-500 bg-white'},
     React.createElement('option',{value:''},'not from a goal'),
-    ...(d.goals||[]).filter(g=>g.is_active!==false).map(g=>React.createElement('option',{key:g.id,value:g.id},'from '+(g.emoji?g.emoji+' ':'')+g.name)));
+    ...(d.goals||[]).filter(g=>g.is_active!==false).map(g=>React.createElement('option',{key:g.id,value:g.id},((g.goal_type||'save')==='spend'?'towards ':'from ')+(g.emoji?g.emoji+' ':'')+g.name)));
   const confirmMapping=m=>{const itemId=assign[m.id]!==undefined?assign[m.id]:m.item_id;if(!itemId){setError('Choose a budget line for "'+m.tx.description+'" before confirming.');return;}const goalId=goalFor[m.id]!==undefined?goalFor[m.id]:(m.goal_id||null);decide(m,{itemId,confirmed:true,ignored:false,goalId});};
   const skipMapping=m=>decide(m,{ignored:true,confirmed:false});
   const pendingMappings=mapsToUse.filter(m=>!m.confirmed&&!m.ignored);
@@ -1350,8 +1357,10 @@ function Plan({d,session}){
     await sb.from('month_oneoffs').update({paid}).eq('id',o.id);
     if(o.goal_id){
       const g=goals.find(x=>x.id===o.goal_id);const amt=parseFloat(o.amount)||0;
-      if(g&&paid&&!o.goal_applied){await sb.from('budget_goals').update({current_amount:Math.max(0,(parseFloat(g.current_amount)||0)-amt)}).eq('id',g.id);await sb.from('month_oneoffs').update({goal_applied:true}).eq('id',o.id);}
-      if(g&&!paid&&o.goal_applied){await sb.from('budget_goals').update({current_amount:(parseFloat(g.current_amount)||0)+amt}).eq('id',g.id);await sb.from('month_oneoffs').update({goal_applied:false}).eq('id',o.id);}
+      // Paying-off goal: a payment advances it. Saving-up goal: spending from it reduces it.
+      const sign=(g&&(g.goal_type||'save')==='spend')?1:-1;
+      if(g&&paid&&!o.goal_applied){await sb.from('budget_goals').update({current_amount:Math.max(0,(parseFloat(g.current_amount)||0)+sign*amt)}).eq('id',g.id);await sb.from('month_oneoffs').update({goal_applied:true}).eq('id',o.id);}
+      if(g&&!paid&&o.goal_applied){await sb.from('budget_goals').update({current_amount:Math.max(0,(parseFloat(g.current_amount)||0)-sign*amt)}).eq('id',g.id);await sb.from('month_oneoffs').update({goal_applied:false}).eq('id',o.id);}
     }
     await refresh();
   };
@@ -1365,7 +1374,7 @@ function Plan({d,session}){
   // Savings account balance: entered once a month; compared with what the goals claim.
   const[savingsForm,setSavingsForm]=useState(null);const[savingSavings,setSavingSavings]=useState(false);
   const latestSavings=savings[0]||null;
-  const allocatedToGoals=goals.filter(g=>g.is_active!==false).reduce((s,g)=>s+(parseFloat(g.current_amount)||0),0);
+  const allocatedToGoals=goals.filter(g=>g.is_active!==false&&(g.goal_type||'save')!=='spend').reduce((s,g)=>s+(parseFloat(g.current_amount)||0),0);
   const unallocated=latestSavings?parseFloat(latestSavings.balance)-allocatedToGoals:null;
   const saveSavings=async()=>{
     const bal=parseFloat(savingsForm?.balance);if(!Number.isFinite(bal))return;setSavingSavings(true);
@@ -1373,7 +1382,7 @@ function Plan({d,session}){
     if(e)setError(e.message);
     // The emergency fund IS the savings pot: whatever is not earmarked for another goal.
     const ef=goals.find(g=>g.is_active!==false&&/emergency/i.test(g.name));
-    if(ef){const others=goals.filter(g=>g.is_active!==false&&g.id!==ef.id).reduce((s,g)=>s+(parseFloat(g.current_amount)||0),0);await sb.from('budget_goals').update({current_amount:Math.max(0,Math.round((bal-others)*100)/100)}).eq('id',ef.id);}
+    if(ef){const others=goals.filter(g=>g.is_active!==false&&g.id!==ef.id&&(g.goal_type||'save')!=='spend').reduce((s,g)=>s+(parseFloat(g.current_amount)||0),0);await sb.from('budget_goals').update({current_amount:Math.max(0,Math.round((bal-others)*100)/100)}).eq('id',ef.id);}
     await refresh();setSavingSavings(false);setSavingsForm(null);
   };
   const removeDebt=async id=>{if(!confirm('Remove this debt from the plan? (It is marked inactive, not deleted.)'))return;await sb.from('budget_debts').update({is_active:false}).eq('id',id);await refresh();};
@@ -1430,14 +1439,14 @@ function Plan({d,session}){
       monthOneoffs.length===0&&!oneoffForm&&React.createElement('p',{className:'text-sm text-slate-500 mb-3'},'Nothing irregular expected. Add known costs that are not part of the standing budget: a car service, a holiday balance, a birthday. Link one to a goal when it is paid from that goal\'s savings.'),
       monthOneoffs.length>0&&React.createElement('div',{className:'divide-y divide-slate-100 mb-3'},...monthOneoffs.map(o=>{const g=o.goal_id?goals.find(x=>x.id===o.goal_id):null;return React.createElement('div',{key:o.id,className:'py-2 flex items-center gap-3'},
         React.createElement('input',{type:'checkbox',checked:!!o.paid,onChange:()=>togglePaid(o),title:'Paid',className:'h-4 w-4'}),
-        React.createElement('div',{className:'flex-1'},React.createElement('p',{className:`text-sm ${o.paid?'line-through text-slate-400':'text-slate-800'}`},o.description),React.createElement('p',{className:'text-xs text-slate-500'},g?'Paid from '+(g.emoji?g.emoji+' ':'')+g.name:'From this month\'s income')),
+        React.createElement('div',{className:'flex-1'},React.createElement('p',{className:`text-sm ${o.paid?'line-through text-slate-400':'text-slate-800'}`},o.description),React.createElement('p',{className:'text-xs text-slate-500'},g?(((g.goal_type||'save')==='spend'?'Payment towards ':'Paid from savings of ')+(g.emoji?g.emoji+' ':'')+g.name):'From this month\'s income')),
         React.createElement('span',{className:'text-sm font-medium text-slate-800'},gbp2(o.amount)),
         React.createElement('button',{onClick:()=>removeOneoff(o.id),className:'text-xs text-slate-400 hover:text-red-600'},'remove'));})),
       monthOneoffs.length>0&&React.createElement('p',{className:'text-xs text-slate-400 mb-3'},'From income: '+gbp(monthOneoffs.filter(o=>!o.goal_id).reduce((s,o)=>s+(parseFloat(o.amount)||0),0))+' · from goals: '+gbp(monthOneoffs.filter(o=>o.goal_id).reduce((s,o)=>s+(parseFloat(o.amount)||0),0))),
       oneoffForm?React.createElement('div',{className:'grid grid-cols-2 sm:grid-cols-4 gap-2 items-end bg-slate-50 border border-slate-200 rounded-lg p-3'},
         React.createElement('div',{className:'col-span-2 sm:col-span-1'},React.createElement('label',{className:'block text-xs text-slate-500 mb-1'},'What'),React.createElement('input',{value:oneoffForm.description,onChange:e=>setOneoffForm({...oneoffForm,description:e.target.value}),placeholder:'Car service',className:'w-full border border-slate-300 rounded-lg px-2 py-1.5 text-sm'})),
         React.createElement('div',null,React.createElement('label',{className:'block text-xs text-slate-500 mb-1'},'Amount £'),React.createElement('input',{type:'number',step:'0.01',value:oneoffForm.amount,onChange:e=>setOneoffForm({...oneoffForm,amount:e.target.value}),className:'w-full border border-slate-300 rounded-lg px-2 py-1.5 text-sm'})),
-        React.createElement('div',null,React.createElement('label',{className:'block text-xs text-slate-500 mb-1'},'Paid from'),React.createElement('select',{value:oneoffForm.goal_id,onChange:e=>setOneoffForm({...oneoffForm,goal_id:e.target.value}),className:'w-full border border-slate-300 rounded-lg px-2 py-1.5 text-sm bg-white'},React.createElement('option',{value:''},'This month\'s income'),...goals.filter(g=>g.is_active!==false).map(g=>React.createElement('option',{key:g.id,value:g.id},(g.emoji?g.emoji+' ':'')+g.name+' savings')))),
+        React.createElement('div',null,React.createElement('label',{className:'block text-xs text-slate-500 mb-1'},'Paid from'),React.createElement('select',{value:oneoffForm.goal_id,onChange:e=>setOneoffForm({...oneoffForm,goal_id:e.target.value}),className:'w-full border border-slate-300 rounded-lg px-2 py-1.5 text-sm bg-white'},React.createElement('option',{value:''},'This month\'s income'),...goals.filter(g=>g.is_active!==false).map(g=>React.createElement('option',{key:g.id,value:g.id},((g.goal_type||'save')==='spend'?'Towards ':'From savings of ')+(g.emoji?g.emoji+' ':'')+g.name)))),
         React.createElement('div',{className:'flex gap-2 col-span-2 sm:col-span-4 sm:justify-end'},React.createElement('button',{onClick:()=>setOneoffForm(null),className:'text-sm text-slate-500 px-3 py-1.5'},'Cancel'),React.createElement('button',{onClick:saveOneoff,disabled:savingOneoff,className:'bg-navy-800 text-white text-sm px-4 py-1.5 rounded-lg disabled:opacity-50'},savingOneoff?'Saving…':'Add'))
       ):React.createElement('button',{onClick:()=>setOneoffForm({description:'',amount:'',goal_id:''}),className:'text-sm font-medium text-navy-800 hover:underline'},'+ Add a one-off')
     )),
@@ -1465,7 +1474,7 @@ function Plan({d,session}){
       ),React.createElement('span',{className:'text-sm font-semibold text-slate-700'},gbp(sumKey(draft.debt,'pay')))),
       section('🎯 Goal allocations',React.createElement('div',null,
         (draft.goals||[]).length===0?React.createElement('p',{className:'text-sm text-slate-500'},'No active goals.'):
-        React.createElement('div',{className:'divide-y divide-slate-100'},...draft.goals.map((g,i)=>{const goal=goals.find(x=>x.id===g.goal_id);return React.createElement('div',{key:i,className:'py-3 flex flex-wrap items-center gap-3'},React.createElement('div',{className:'flex-1 min-w-[12rem]'},React.createElement('p',{className:'font-medium text-slate-800'},(goal?.emoji?goal.emoji+' ':'')+g.name+(goal?' · '+gbp(goal.current_amount)+' of '+gbp(goal.target_amount):'')),React.createElement('p',{className:'text-xs text-slate-500'},g.rationale)),numInput(g.allocate,v=>setNum('goals',i,'allocate',v),confirmed));})),
+        React.createElement('div',{className:'divide-y divide-slate-100'},...draft.goals.map((g,i)=>{const goal=goals.find(x=>x.id===g.goal_id);return React.createElement('div',{key:i,className:'py-3 flex flex-wrap items-center gap-3'},React.createElement('div',{className:'flex-1 min-w-[12rem]'},React.createElement('p',{className:'font-medium text-slate-800'},(goal?.emoji?goal.emoji+' ':'')+g.name+(goal?' · '+gbp(goal.current_amount)+' of '+gbp(goal.target_amount)+((goal.goal_type||'save')==='spend'?' paid':' saved'):'')),React.createElement('p',{className:'text-xs text-slate-500'},g.rationale)),React.createElement('span',{className:'text-xs text-slate-400 w-16 text-right'},(goal?.goal_type==='spend')?'pay':'save'),numInput(g.allocate,v=>setNum('goals',i,'allocate',v),confirmed));})),
         React.createElement('p',{className:`text-xs mt-2 ${sumKey(draft.goals,'allocate')>goalsFundingBudget+0.5?'text-amber-600':'text-slate-400'}`},'Total '+gbp(sumKey(draft.goals,'allocate'))+' · Goals Funding budget this month '+gbp(goalsFundingBudget))
       ),React.createElement('span',{className:'text-sm font-semibold text-slate-700'},gbp(sumKey(draft.goals,'allocate')))),
       section('✏️ Budget changes for '+(selectedMonth?.month_label||'this month'),React.createElement('div',null,
@@ -1479,7 +1488,7 @@ function Plan({d,session}){
       React.createElement('div',{className:'bg-white border border-slate-200 rounded-lg p-5 flex flex-wrap items-center justify-between gap-3'},
         React.createElement('div',null,React.createElement('p',{className:'text-xs text-slate-500'},'Left after plan (Claude\'s estimate)'),React.createElement('p',{className:`text-xl font-bold ${draft.left_after_plan<0?'text-red-600':'text-emerald-700'}`},gbp(draft.left_after_plan))),
         confirmed?React.createElement('p',{className:'text-sm text-emerald-700 font-medium'},'✓ Plan confirmed and applied'):
-        React.createElement('div',{className:'flex items-center gap-3'},React.createElement('p',{className:'text-xs text-slate-400 max-w-xs'},'Confirming applies the budget changes to this month, adds the allocations to the goals and takes the payments off the debt balances.'),React.createElement('button',{onClick:confirmPlan,disabled:confirming,className:'bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-5 py-2.5 rounded-lg font-medium text-sm'},confirming?'Applying…':'Confirm plan'))
+        React.createElement('div',{className:'flex items-center gap-3'},React.createElement('p',{className:'text-xs text-slate-400 max-w-xs'},'Confirming applies the budget changes to this month, adds saving-up allocations to those goals, creates a one-off for each paying-off goal (tick it paid when the money goes), and takes the payments off the debt balances.'),React.createElement('button',{onClick:confirmPlan,disabled:confirming,className:'bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-5 py-2.5 rounded-lg font-medium text-sm'},confirming?'Applying…':'Confirm plan'))
       )
     ),
     React.createElement('div',{className:'border-t-2 border-slate-200 pt-6 space-y-6'},

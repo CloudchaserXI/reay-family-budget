@@ -67,15 +67,17 @@ export default async function handler(req, res) {
 
     // Spent from a goal: a confirmed debit reduces that goal's saved figure once; undo or re-tag gives it back.
     const shouldApply = nowCounted && next.goal_id && (parseFloat(tx.amount) || 0) < 0;
+    // Paying-off goals advance with a payment (+); saving-up goals shrink when spent from (−).
+    const signFor = (g) => (g?.goal_type === 'spend' ? 1 : -1);
     if (mapping.goal_applied && (!shouldApply || mapping.goal_id !== next.goal_id)) {
-      const { data: g } = await sb.from('budget_goals').select('current_amount').eq('id', mapping.goal_id).maybeSingle();
-      if (g) await sb.from('budget_goals').update({ current_amount: (parseFloat(g.current_amount) || 0) + amount }).eq('id', mapping.goal_id);
+      const { data: g } = await sb.from('budget_goals').select('current_amount, goal_type').eq('id', mapping.goal_id).maybeSingle();
+      if (g) await sb.from('budget_goals').update({ current_amount: Math.max(0, (parseFloat(g.current_amount) || 0) - signFor(g) * amount) }).eq('id', mapping.goal_id);
       await sb.from('ob_transaction_mappings').update({ goal_applied: false }).eq('id', mappingId);
       mapping.goal_applied = false;
     }
     if (shouldApply && !mapping.goal_applied) {
-      const { data: g } = await sb.from('budget_goals').select('current_amount').eq('id', next.goal_id).maybeSingle();
-      if (g) await sb.from('budget_goals').update({ current_amount: Math.max(0, (parseFloat(g.current_amount) || 0) - amount) }).eq('id', next.goal_id);
+      const { data: g } = await sb.from('budget_goals').select('current_amount, goal_type').eq('id', next.goal_id).maybeSingle();
+      if (g) await sb.from('budget_goals').update({ current_amount: Math.max(0, (parseFloat(g.current_amount) || 0) + signFor(g) * amount) }).eq('id', next.goal_id);
       await sb.from('ob_transaction_mappings').update({ goal_applied: true }).eq('id', mappingId);
     }
 

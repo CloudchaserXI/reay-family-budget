@@ -69,10 +69,16 @@ async function confirmPlan(sb, monthId, plan) {
   for (const g of plan.goals || []) {
     const amount = num(g.allocate);
     if (!g.goal_id || amount <= 0) continue;
-    const { data: goal } = await sb.from('budget_goals').select('current_amount').eq('id', g.goal_id).maybeSingle();
+    const { data: goal } = await sb.from('budget_goals').select('name, current_amount, goal_type').eq('id', g.goal_id).maybeSingle();
     if (!goal) continue;
-    const { error } = await sb.from('budget_goals').update({ current_amount: num(goal.current_amount) + amount }).eq('id', g.goal_id);
-    if (error) throw error;
+    if (goal.goal_type === 'spend') {
+      // A payment that still has to be made: becomes a one-off linked to the goal; ticking it paid advances the goal.
+      const { error } = await sb.from('month_oneoffs').insert({ month_id: monthId, description: 'Payment towards ' + goal.name + ' (from the plan)', amount, goal_id: g.goal_id, paid: false });
+      if (error) throw error;
+    } else {
+      const { error } = await sb.from('budget_goals').update({ current_amount: num(goal.current_amount) + amount }).eq('id', g.goal_id);
+      if (error) throw error;
+    }
     applied.goals++;
   }
 

@@ -111,7 +111,7 @@ export async function gatherPlanInput(sb, monthId) {
     sb.from('budget_months').select('id, month_label, month_date, start_date').order('month_date', { ascending: true }),
     sb.from('budget_categories').select('id, name, sort_order').order('sort_order'),
     sb.from('budget_items').select('id, name, category_id, budget_amount, sort_order, is_active').eq('is_active', true).order('sort_order'),
-    sb.from('budget_goals').select('id, name, target_amount, current_amount, target_date, priority, is_active').order('sort_order'),
+    sb.from('budget_goals').select('id, name, target_amount, current_amount, target_date, priority, is_active, goal_type').order('sort_order'),
     sb.from('budget_debts').select('id, name, balance, apr, min_payment, is_active').eq('is_active', true).order('sort_order'),
     sb.from('savings_snapshots').select('as_of, balance').order('as_of', { ascending: false }).limit(1),
   ]);
@@ -186,7 +186,7 @@ export async function gatherPlanInput(sb, monthId) {
     prior_month: linesFor(priorMonth),
     goals: (goals || [])
       .filter((g) => g.is_active !== false)
-      .map((g) => ({ goal_id: g.id, name: g.name, priority: PRIORITY[g.priority] || 'Should', target: money(g.target_amount), saved: money(g.current_amount), target_date: g.target_date })),
+      .map((g) => ({ goal_id: g.id, name: g.name, kind: g.goal_type === 'spend' ? 'paying off' : 'saving up', priority: PRIORITY[g.priority] || 'Should', target: money(g.target_amount), [g.goal_type === 'spend' ? 'paid_so_far' : 'saved_so_far']: money(g.current_amount), target_date: g.target_date })),
     debts: (debts || []).map((d) => ({ debt_id: d.id, name: d.name, balance: money(d.balance), apr_percent: d.apr === null ? null : Number(d.apr), min_payment: d.min_payment === null ? null : money(d.min_payment) })),
     savings: (() => {
       const snap = (savingsRows || [])[0];
@@ -209,7 +209,8 @@ How their budget works:
 - Goals carry a priority: Must, Should, Could, Nice to have. In a tight month, Must stays fully funded and lower grades are scaled back.
 - Debts have a balance, an APR and a minimum payment. Paying down high-APR debt beats funding Could / Nice to have goals; Must goals (emergency fund) still get something.
 - One-offs are known irregular costs for the month (car service, holiday balance, a birthday). One paid from "this month income" comes off the money available before any allocation. One linked to a goal is paid from that goal's savings: it does not hit this month's income, but it shows the goal is being spent and may need topping up.
-- Goal urgency: the gap to fund is target minus saved; spread it over the months left to the target date. A goal due within two months that still has a gap is urgent whatever its grade. A goal already past its date with a gap needs a decision, not silent funding.
+- Two kinds of goal. "saving up": money stays in the single savings account (the Emergency Fund is simply its un-earmarked part); an allocation is a transfer to savings and sits inside the Goals Funding line. "paying off": a cost settled in instalments before its date (flights, accommodation, a builder); an allocation is a payment that leaves the account this month, on top of Goals Funding, and it reduces what is available for day-to-day. Keep the two apart in your arithmetic.
+- Goal urgency: the gap to fund is target minus saved (or total cost minus paid); spread it over the months left to the target date. A goal due within two months that still has a gap is urgent whatever its grade. A goal already past its date with a gap needs a decision, not silent funding.
 - Household preference, stated by Jarryd and Charlie: split spare money between paying down the card and building cash savings. Do not recommend putting everything against the card even though its interest is higher; they want a liquid buffer and the emergency fund growing. Mention the interest cost of that choice at most once, in the watch list, when the card APR is high.
 - "savings" is the real savings account balance as last entered, with what the goals claim between them. Unallocated money is either a cash buffer (they want one) or spare to put against a goal or the card; if the goals claim more than the balance, say so in the watch list rather than planning on it.
 - "actual" is null where nothing has been recorded yet. Early in a month that is normal. If the prior month has no actuals at all, say the review is not possible yet rather than inventing one.
