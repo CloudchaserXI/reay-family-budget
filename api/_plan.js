@@ -139,7 +139,8 @@ export async function gatherPlanInput(sb, monthId) {
     const lines = (items || []).map((it) => {
       const ov = (overrides || []).find((o) => o.month_id === m.id && o.item_id === it.id);
       const ac = (actuals || []).find((a) => a.month_id === m.id && a.item_id === it.id);
-      const budget = money(ov ? ov.budget_amount : it.budget_amount);
+      const isCommit = /saving|debt/i.test(catName(it.category_id));
+      const budget = money(ov ? ov.budget_amount : isCommit ? 0 : it.budget_amount); // Savings & debt lines are set by the plan
       const actual = ac ? money(ac.actual_amount) : null;
       return { item_id: it.id, name: it.name, category: catName(it.category_id), budget, actual, variance: actual === null ? null : money(budget - actual) };
     });
@@ -187,7 +188,12 @@ export async function gatherPlanInput(sb, monthId) {
     for (const it of items || []) {
       const k = kind(it); if (k === 'income') continue;
       const std = money(it.budget_amount);
-      if (k === 'fixed') { total += std; continue; }
+      if (k === 'fixed') {
+        // What actually went out in the last full month; a line that did not go out does not count.
+        const paid = priorMonth ? (actuals || []).find((a) => a.month_id === priorMonth.id && a.item_id === it.id) : null;
+        total += priorMonth ? money(paid?.actual_amount) : std;
+        continue;
+      }
       if (it.is_essential) {
         const prior = priorMonth ? (actuals || []).find((a) => a.month_id === priorMonth.id && a.item_id === it.id) : null;
         const amt = std > 0 ? std : money(prior?.actual_amount);
@@ -230,6 +236,7 @@ const SYSTEM = `You are the monthly planner for the Reay family budget (a UK hou
 
 How their budget works:
 - Budget months run payday to payday: Charlie is paid on the 25th and Jarryd on the last working day of the month, so a month's income lands in its first week. Most direct debits also go out in that week.
+- Savings & debt lines show 0 until a plan is confirmed for the month: YOUR debt payments and saving-up allocations become those lines. Do not read a 0 there as "nothing planned by the household".
 - Categories: Income; Fixed (direct debits: the budget figure is the EXPECTED amount, so the questions are "did it go out?" and "has it changed?", never over/under); Variable (day-to-day spend: a budget figure is an optional target, 0 means no target yet, and the real limit is money_model.available_for_day_to_day); Savings & debt (planned transfers: "Goals Funding" is the pot split across the goals, "Credit Card Payments" is money sent to the cards; the cards' own spending is not on this statement). Treat "fixed_lines_to_check" as questions for the household: a missing one may have been cancelled, a changed one may need its expected amount updated.
 - Variable targets are set only where a few months of history show a line worth controlling; do not propose targets for every line.
 - "Goals Funding" is net: money sent to savings minus money brought back in the month. Bringing money back to pay for a goal (holiday balance, renovation) is not overspending; the goal's saved figure drops instead. The Emergency Fund goal is the un-earmarked part of the savings balance.

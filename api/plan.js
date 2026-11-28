@@ -95,6 +95,18 @@ async function confirmPlan(sb, monthId, plan) {
     applied.debts++;
   }
 
+  // The plan sets this month's Savings & debt lines: card payments on "Credit Card Payments",
+  // transfers for saving-up goals on "Goals Funding".
+  const { data: commitItems } = await sb.from('budget_items').select('id, name, budget_categories(name)').eq('is_active', true);
+  const commitLine = (re) => (commitItems || []).find((i) => /saving|debt/i.test(i.budget_categories?.name || '') && re.test(i.name));
+  const ccLine = commitLine(/credit card/i);
+  const gfLine = commitLine(/goals funding/i);
+  const debtTotal = (plan.debt || []).reduce((s, d) => s + Math.max(0, num(d.pay)), 0);
+  const { data: goalRows } = await sb.from('budget_goals').select('id, goal_type').in('id', (plan.goals || []).map((g) => g.goal_id).filter(Boolean));
+  const saveTotal = (plan.goals || []).reduce((s, g) => s + ((goalRows || []).find((x) => x.id === g.goal_id)?.goal_type === 'spend' ? 0 : Math.max(0, num(g.allocate))), 0);
+  if (ccLine) await sb.from('month_budgets').upsert({ month_id: monthId, item_id: ccLine.id, budget_amount: debtTotal }, { onConflict: 'month_id,item_id' });
+  if (gfLine) await sb.from('month_budgets').upsert({ month_id: monthId, item_id: gfLine.id, budget_amount: saveTotal }, { onConflict: 'month_id,item_id' });
+
   const now = new Date().toISOString();
   const { error: planError } = await sb
     .from('month_plans')

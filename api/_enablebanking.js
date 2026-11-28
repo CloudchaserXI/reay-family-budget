@@ -161,7 +161,9 @@ export async function ensureMonthsThrough(sb, dateStr) {
       sb.from('month_budgets').select('item_id, budget_amount').eq('month_id', last.id),
     ]);
     const incomeId = (cats || []).find((c) => c.name === 'Income')?.id;
-    const entries = (items || []).map((it) => {
+    const commitIds = new Set((cats || []).filter((c) => /saving|debt/i.test(c.name)).map((c) => c.id));
+    // Savings & debt lines are set by each month's plan, not carried forward.
+    const entries = (items || []).filter((it) => !commitIds.has(it.category_id)).map((it) => {
       const prev = (prevOv || []).find((o) => o.item_id === it.id);
       const amount = it.category_id !== incomeId && prev ? parseFloat(prev.budget_amount) : parseFloat(it.budget_amount) || 0;
       return { month_id: created.id, item_id: it.id, budget_amount: amount };
