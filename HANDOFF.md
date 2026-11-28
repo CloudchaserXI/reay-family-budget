@@ -32,7 +32,7 @@ One job per tab; anything that duplicates another tab gets removed.
 | Tab | Job | Inputs it owns | Status |
 |---|---|---|---|
 | **Banking** | The inbox: import statements, decide what each line is. | Confirm / Skip / new line; the decisions become rules. | Working. The duplicate "Monthly Budget Summary" table was removed on 28 Nov. |
-| **Budget** | The plan, line by line, and how each line is tracking this month. The only place the plan is edited. | Standing amounts, this-month overrides, add / rename / retire lines, add months, ad-hoc income, manual (cash) amounts. | Reworked 28 Nov. |
+| **Budget** | A clean read of the plan, line by line, against what the bank shows, with the bank lines behind each figure. Maintenance sits behind **Edit plan**: rename, change a budget for this month or for good, add / retire / reorder lines, cash amounts, ad-hoc income, add a month. | Rare: standing amounts when a price changes, line housekeeping. Everything else flows from Banking and Plan. | Read view + edit mode since 28 Nov. An ember dot marks a line whose figure this month differs from its standing amount. |
 | **Plan** | The monthly decision and the mid-month check-in. | Debts, one-offs, the AI plan (edit, confirm). | Built 28 Nov, not yet run on real data. |
 | **Goals** (section at the bottom of Plan since 28 Nov) | The destinations: targets, grades, balances, withdrawals. | Goals; balances move when a plan is confirmed or a withdrawal is recorded. | Folded into the Plan tab so the monthly decision and its destinations are one page. Old AI savings panel removed. |
 | **History** | Closed months side by side. | None. | Works off actuals; will become useful from the second closed month. |
@@ -79,7 +79,7 @@ Expect `200`. Open it in the browser pane and you should see the Reay Family log
 | Login (Supabase Auth email/password) | Working. Demo mode button also present. |
 | Dashboard, Budget (enter actuals per month), History, Goals, Privacy page | Deployed; page renders with no console errors; module script parses cleanly. Not clicked through while logged in during the review (Claude has no password). |
 | AI Savings Suggestion panel (`/api/ai-savings`) | **Working live.** `ANTHROPIC_API_KEY` is set in Vercel (confirmed by a real round-trip). Uses `claude-haiku-4-5-20251001`. |
-| PWA: manifest, icons, service worker | Working. Service worker is cache-first for the app shell, so **every change to `index.html` needs a `CACHE_NAME` bump in `sw.js`** (now `reay-budget-v31`). |
+| PWA: manifest, icons, service worker | Working. Service worker is cache-first for the app shell, so **every change to `index.html` needs a `CACHE_NAME` bump in `sw.js`** (now `reay-budget-v32`). |
 | Database | 5 categories, 45 active budget lines, 4 goals, 2 months (**November 2026** `start_date 2026-10-23` = baseline; **December 2026** `start_date 2026-11-25` = first live month; the three empty test months and their 120 overrides were deleted on 28 Nov), **0 actuals entered**. Bank tables exist and are empty; `ob_transaction_mappings` gained `month_id` and a unique key on `transaction_id` by migration. |
 
 ### Built, awaiting first real run
@@ -183,7 +183,7 @@ Each item has a "done when" so the next session can pick one and finish it.
 
 **P1 — make the budget usable day to day**
 - [ ] **Clean the budget lines** with Jarryd (section 6). Done when: category totals are agreed, the plan is not in deficit, and `DESKTOP_CONTEXT.md` matches the DB.
-- [x] **Add/edit/retire budget lines in the UI** done 28 Nov 2026: add (Budget tab per category, or from the Banking review dropdown), rename, change this month or the standing amount, retire. Not done: reorder (lines with `sort_order 0` still sort first), moving a line between categories.
+- [x] **Add/edit/retire budget lines in the UI** done 28 Nov 2026: add (Budget tab edit mode per category, or from the Banking review dropdown), rename, change this month or the standing amount, retire, reorder with ▲▼. Not done: moving a line between categories.
 - [x] **Descriptor → line rules** built 28 Nov 2026 (see section 2). Still to prove: a second month's import of the same direct debits needs no review. Follow-up: a small "Rules" list in the Banking tab to see and delete rules.
 - [x] **Plan tab** built 28 Nov 2026 (see section 2). Follow-ups once it has run on real data: show the confirmed plan's headline on the Dashboard; let a confirmed plan be reopened safely (would need to reverse the applied goal/debt changes); "mark transfer done" per allocation if confirming before the money moves turns out to be the wrong moment.
 - [ ] Payday-month awareness in the import: show which budget month each pending row will land in, and warn when an export contains nothing after the cut-off.
