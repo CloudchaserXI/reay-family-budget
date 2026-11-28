@@ -85,11 +85,15 @@ async function confirmPlan(sb, monthId, plan) {
   for (const d of plan.debt || []) {
     const amount = num(d.pay);
     if (!d.debt_id || amount <= 0) continue;
-    const { data: debt } = await sb.from('budget_debts').select('balance').eq('id', d.debt_id).maybeSingle();
+    const { data: debt } = await sb.from('budget_debts').select('balance, promo_balance').eq('id', d.debt_id).maybeSingle();
     if (!debt) continue;
+    // A payment clears the full-rate part first (UK allocation rules), then the promo part.
+    const bal = num(debt.balance);
+    const promo = Math.min(bal, num(debt.promo_balance));
+    const toPromo = Math.max(0, amount - (bal - promo));
     const { error } = await sb
       .from('budget_debts')
-      .update({ balance: Math.max(0, num(debt.balance) - amount), updated_at: new Date().toISOString() })
+      .update({ balance: Math.max(0, bal - amount), promo_balance: debt.promo_balance === null ? null : Math.max(0, promo - toPromo), updated_at: new Date().toISOString() })
       .eq('id', d.debt_id);
     if (error) throw error;
     applied.debts++;

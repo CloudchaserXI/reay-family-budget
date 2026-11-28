@@ -192,6 +192,35 @@ export function monthIdFor(months, dateStr) {
   return chosen ? chosen.id : null;
 }
 
+// A Fixed line is paid once per payday month. When payday moves to the Friday before a
+// weekend, a direct debit dated near payday can land twice in one payday month and not
+// at all in the next (EMAC: 26 Oct and 24 Nov both inside 23 Oct to 24 Nov 2026). The
+// later payment is the next period's, so it moves to the next month, cascading if that
+// month then holds two. Only a payment in the last 7 days of a month moves; a genuine
+// double charge mid-month stays put. Returns the ids of the months whose actuals changed.
+export async function settleFixedPeriods(sb, itemId, monthId, depth = 0) {
+  if (!itemId || !monthId || depth > 12) return [];
+  const { data: rows } = await sb
+    .from('ob_transaction_mappings')
+    .select('id, ob_transactions(transaction_date, amount)')
+    .eq('month_id', monthId).eq('item_id', itemId).eq('confirmed', true).eq('ignored', false);
+  const debits = (rows || [])
+    .filter((m) => (parseFloat(m.ob_transactions?.amount) || 0) < 0 && m.ob_transactions?.transaction_date)
+    .sort((a, b) => (a.ob_transactions.transaction_date < b.ob_transactions.transaction_date ? -1 : 1));
+  if (debits.length < 2) return [];
+  const latest = debits[debits.length - 1];
+  const date = latest.ob_transactions.transaction_date;
+  const plus7 = new Date(new Date(date + 'T00:00:00Z').getTime() + 7 * 86400000).toISOString().slice(0, 10);
+  const months = await ensureMonthsThrough(sb, plus7);
+  const i = months.findIndex((m) => m.id === Number(monthId));
+  const next = i >= 0 ? months[i + 1] : null;
+  if (!next || plus7 < next.start_date) return []; // not within 7 days of the month end
+  const { error } = await sb.from('ob_transaction_mappings').update({ month_id: next.id }).eq('id', latest.id);
+  if (error) throw error;
+  await Promise.all([recomputeActual(sb, monthId, itemId), recomputeActual(sb, next.id, itemId)]);
+  return [monthId, next.id, ...(await settleFixedPeriods(sb, itemId, next.id, depth + 1))];
+}
+
 // Income is budgeted at what actually arrived. Once a credit is confirmed
 // against a line in the Income category, that month's budget for the line is
 // set to the line's actual total, so the plan for the month uses real pay

@@ -1,4 +1,4 @@
-import { createSupabase, verifyUser, adjustActual, syncIncomeBudget } from './_enablebanking.js';
+import { createSupabase, verifyUser, adjustActual, syncIncomeBudget, settleFixedPeriods } from './_enablebanking.js';
 import { learnRule, normaliseDescription } from './_categorise.js';
 
 // Confirms, re-assigns or ignores the mapping of one bank transaction to a
@@ -48,6 +48,7 @@ export default async function handler(req, res) {
     ]);
     if (updateError) throw updateError;
     const isIncome = (id) => (lineRows || []).some((l) => l.id === id && l.budget_categories?.name === 'Income');
+    const isFixed = (id) => (lineRows || []).some((l) => l.id === id && /^fixed/i.test(l.budget_categories?.name || ''));
 
     // A transaction counts towards a line's actual spend only while it is
     // confirmed, not ignored, and assigned to a line. Move the amount between
@@ -63,6 +64,7 @@ export default async function handler(req, res) {
     if (nowCounted && (!wasCounted || moved)) {
       await adjustActual(sb, mapping.month_id, next.item_id, amount);
       if (isIncome(next.item_id)) await syncIncomeBudget(sb, mapping.month_id, next.item_id, { knownIncome: true });
+      if (isFixed(next.item_id)) await settleFixedPeriods(sb, next.item_id, mapping.month_id);
     }
 
     // Spent from a goal: a confirmed debit reduces that goal's saved figure once; undo or re-tag gives it back.

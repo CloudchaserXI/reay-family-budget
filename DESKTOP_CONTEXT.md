@@ -1,7 +1,7 @@
 # Reay Family Budget — Context for Debit Order / Utility Management
 
 > Read live by the Home project in Claude Desktop from `D:\Vaab Coding\Budget Tool\DESKTOP_CONTEXT.md`. Updated by Claude Code alongside code changes.
-> Source of truth for the app itself: the `Budget Tool` repo, worked on in Claude Code (the desktop app's Code tab). Last refreshed: 28 Nov 2026.
+> Source of truth for the app itself: the `Budget Tool` repo, worked on in Claude Code (the desktop app's Code tab). Last refreshed: 28 Nov 2026 (late).
 > The budget lines below were read straight from the live database on 28 Nov 2026. They differ a lot from the April 2026 seed and contain some entries that look wrong (flagged at the end). Treat them as "what the app currently holds", not as an agreed plan.
 
 ---
@@ -20,7 +20,7 @@ Anything you work out here about debit orders feeds straight into that. Please k
 - **Record the payment day and the account** for each debit order. The budget month runs payday to payday (about the 25th, adjusted to the nearest working day), not 1st to 31st, so a payment on the 24th falls in the *previous* budget month.
 - **Use the bank's description for each payment** (e.g. `DD OCTOPUS ENERGY`). These will be matched automatically from Lloyds transactions to budget lines once open banking is switched on, and a list of descriptor → line item mappings will save that work.
 
-**Banks:** current account at Lloyds (statements export from there); two Halifax credit cards (Clarity and a standard card) whose balances, rates and minimums live in the app's Plan tab as debts.
+**Banks:** current account at Lloyds (statements export from there); two Halifax credit cards (Clarity and a standard card), accessible under the same Lloyds login. Their balances, rates, minimums, any balance-transfer deal (promo balance, rate, end date) and statement / pay-by days live in the app's Plan tab as debts; open banking can bring balances and transactions but never rates, so those are typed. An Amex and an Amazon Barclaycard are separate logins; their balances are typed at plan time. PayPal and Argos monthly instalments are Fixed lines, not debts.
 
 ## How the budget is structured
 

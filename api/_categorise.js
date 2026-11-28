@@ -2,7 +2,7 @@
 // (description -> budget line, or ignore), then asks Claude about whatever is
 // left, stores one mapping per transaction, and rolls confirmed matches into
 // month_actuals once. Used by ob-import (CSV) and ob-pull (API).
-import { adjustActual, monthIdFor, syncIncomeBudget } from './_enablebanking.js';
+import { adjustActual, monthIdFor, syncIncomeBudget, settleFixedPeriods } from './_enablebanking.js';
 
 export const AUTO_CONFIRM = 0.9;
 const BATCH = 20;
@@ -45,6 +45,8 @@ export async function categoriseTransactions(sb, { transactions, items, months, 
   const itemName = (id) => items.find((i) => i.id === id)?.name || '?';
   const { data: incomeCat } = await sb.from('budget_categories').select('id').eq('name', 'Income').maybeSingle();
   const incomeItemIds = new Set(items.filter((i) => i.category_id && i.category_id === incomeCat?.id).map((i) => i.id));
+  const { data: fixedCat } = await sb.from('budget_categories').select('id').ilike('name', 'fixed%').maybeSingle();
+  const fixedItemIds = new Set(items.filter((i) => i.category_id && i.category_id === fixedCat?.id).map((i) => i.id));
 
   const { data: ruleRows } = await sb.from('ob_descriptor_rules').select('id, pattern, action, item_id');
   const rules = new Map((ruleRows || []).map((r) => [r.pattern, r]));
@@ -65,6 +67,7 @@ export async function categoriseTransactions(sb, { transactions, items, months, 
       // confirmed amount is added exactly once.
       await adjustActual(sb, monthId, itemId, Math.abs(parseFloat(tx.amount) || 0));
       await syncIncomeBudget(sb, monthId, itemId);
+      if (fixedItemIds.has(itemId)) await settleFixedPeriods(sb, itemId, monthId);
     }
     out.mapped++;
     return true;
