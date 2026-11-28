@@ -67,7 +67,7 @@ Monthly, five categories. Variance = budget − actual. Surplus = income − all
 - **Salaries are not typed in.** Both land in the first week of the budget month (25th and month-end; the Friday before when that falls on a weekend) and arrive through the statement import as credits, where they match the `Charlie` and `Jarryd` income lines. Jarryd's pay varies, so once a salary credit is confirmed the app sets that month's income budget to the amount that actually arrived; the plan for the month uses real income. The payslip is only for checking the amount. Bonuses and other one-offs go in as ad-hoc income.
 - **The monthly sit-down is on or just after the 1st**, once Jarryd's pay has landed: export a Halifax CSV from the previous cut-off to today, import it, confirm the pending matches, glance at the closed month, and set the goal allocations for the month in progress. Weekly imports in between keep the picture current.
 - **The Banking tab says which dates to export.** It lists every budget month that still needs data with the exact date range to ask Halifax for (first time: 23 Oct 2026 to today, which covers November 2026 as a complete baseline month plus December so far), and defaults the import cut-off to match.
-- **Gap being designed next:** a month-start planner that takes the closed month's review and the new month's real income, shows what is committed and what is left, and turns that into goal allocations.
+- **Each month after the first is just confirming the newest pay run.** The salaries that fund a month arrive at its start, so by the 1st they are already in the export; once confirmed, the Dashboard shows real income against the plan for the month in progress.
 
 ## What's built vs. pending in the app
 
