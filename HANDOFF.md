@@ -8,14 +8,14 @@
 
 ## 0. Where we are, where we need to get to
 
-**Where we are.** A working, deployed budget app that is about to get its first real data. Login, dashboard, budget entry, history, goals and the AI savings suggestion all work on the live site. On 28 Nov 2026 a **Halifax statement (CSV) import** was built into the Banking tab: parse the export, skip known lines, match each transaction to a budget line with Claude, apply clear matches to actuals, queue the rest for Confirm/Skip. **December 2026 is the first live budget month** (it starts on the November payday, Wed 25 Nov 2026). The import is unit-tested but has not yet run against a real Halifax export on the live site, because the commits are not pushed yet.
+**Where we are.** A working, deployed budget app that is about to get its first real data. Login, dashboard, budget entry, history, goals and the AI savings suggestion all work on the live site. On 28 Nov 2026 a **Halifax statement (CSV) import** was built into the Banking tab: parse the export, skip known lines, match each transaction to a budget line with Claude, apply clear matches to actuals, queue the rest for Confirm/Skip. **November 2026 (23 Oct to 24 Nov) is the baseline month and December 2026 (from the 25 Nov payday) the first month lived in the app.** Everything is pushed and live; the import has not yet run against a real Halifax export.
 
 The stored budget plan has drifted from the April seed and, as stored, runs about £4,977 a month in deficit, so the lines need a tidy-up before the numbers mean anything.
 
 **Open banking, honestly.** It failed twice on access (TrueLayer sandbox-only; GoCardless closed to new signups) and the third provider, Enable Banking, is coded but never activated. Decision on 28 Nov 2026: **park it**, prove the matching flow with CSV imports first, then try Enable Banking in a single time-boxed afternoon if daily automatic updates are still wanted. The downstream pipeline (mappings, categoriser, actuals) is shared, so switching source later is cheap.
 
 **Where we need to get to**, in order:
-1. First real import: push, export a Halifax CSV covering 25 Nov onward, import it, review the matches, fix whatever the real data shows. Then make it a weekly habit.
+1. First real import: export a Halifax CSV covering 23 Oct onward, set the cut-off to 23 Oct 2026, import, review the matches, fix whatever the real data shows. Then make it a weekly habit and a monthly sit-down (section 7, Monthly workflow).
 2. A budget that matches reality: lines agreed with Jarryd, test months removed, actuals flowing.
 3. Budget lines editable in the app, so debit-order changes from the Home project land without SQL.
 4. Descriptor → line rules so repeat payees never need review.
@@ -49,13 +49,13 @@ Expect `200`. Open it in the browser pane and you should see the Reay Family log
 | Login (Supabase Auth email/password) | Working. Demo mode button also present. |
 | Dashboard, Budget (enter actuals per month), History, Goals, Privacy page | Deployed; page renders with no console errors; module script parses cleanly. Not clicked through while logged in during the review (Claude has no password). |
 | AI Savings Suggestion panel (`/api/ai-savings`) | **Working live.** `ANTHROPIC_API_KEY` is set in Vercel (confirmed by a real round-trip). Uses `claude-haiku-4-5-20251001`. |
-| PWA: manifest, icons, service worker | Working. Service worker is cache-first for the app shell, so **every change to `index.html` needs a `CACHE_NAME` bump in `sw.js`** (now `reay-budget-v16`). |
-| Database | 5 categories, 45 active budget lines, 4 goals, 4 months (Nov 2025, May 2026, June 2026 = empty test months; **December 2026** = first live month, `start_date 2026-11-25`), 120 per-month budget overrides, **0 actuals entered**. Open-banking tables exist and are empty. |
+| PWA: manifest, icons, service worker | Working. Service worker is cache-first for the app shell, so **every change to `index.html` needs a `CACHE_NAME` bump in `sw.js`** (now `reay-budget-v17`). |
+| Database | 5 categories, 45 active budget lines, 4 goals, 5 months (Nov 2025, May 2026, June 2026 = empty test months; **November 2026** `start_date 2026-10-23` = baseline; **December 2026** `start_date 2026-11-25` = first live month), 120 per-month budget overrides, **0 actuals entered**. Open-banking tables exist and are empty. |
 
 ### Built, awaiting first real run
 | Area | Status |
 |---|---|
-| Statement import (`/api/ob-import`, Banking tab) | Parser unit-tested on a Halifax-format sample (quoted fields, debit/credit columns, duplicate lines, bad rows, single-amount variant). Server route and UI syntax-checked and previewed in demo mode. **Not yet exercised on the live site with a real export.** |
+| Statement import (`/api/ob-import`, Banking tab) | Parser unit-tested on a Halifax-format sample (quoted fields, debit/credit columns, duplicate lines, bad rows, single-amount variant). Deployed 28 Nov 2026: live page serves the import card, the route answers 401 without a token. **Not yet exercised with a real export.** |
 | Categoriser (`api/_categorise.js`) | Shared by import and the parked API pull. `claude-opus-5-5`, low effort, server-side fallbacks, auto-confirm at ≥ 0.9. Falls back to null mappings (source `pending`) when Claude is unavailable so rows still appear for manual review. Untested live. |
 | Review flow (`/api/ob-confirm`) | Rewritten; the page now sends `mappingId` (it used to send `mapping_id`, which the route never read, so Confirm/Skip had never worked). Per-row budget-line picker added; "undo" on confirmed rows. Untested live. |
 
@@ -81,8 +81,8 @@ Expect `200`. Open it in the browser pane and you should see the Reay Family log
 ## 3. Action needed from Jarryd (Claude cannot do these)
 
 1. ~~Rotate the Supabase database password~~ **Done 28 Nov 2026.** (The old password had been committed in `api/migrate-lock-items.js`, since deleted; the repo is public, so the old value is burned and the reset was the fix.)
-2. **Push `master`.** Everything from 28 Nov is local only until pushed; Vercel deploys on push. Nothing about the import can be tried live before that.
-3. **Export a Halifax CSV** from online banking covering 25 Nov 2026 onward (an export that starts earlier is fine: the import's "Ignore transactions before" defaults to 25 Nov). Import it in the Banking tab and review the matches with Claude watching the result.
+2. ~~Push `master`~~ **Done 28 Nov 2026**, deployed and verified live.
+3. **Export a Halifax CSV** from online banking covering 23 Oct 2026 onward. In the Banking tab set "Ignore transactions before" to 23 Oct 2026 (it defaults to the latest month's payday, 25 Nov), import, and review the matches with Claude watching the result.
 4. **Decide whether to delete the three empty test months** (Nov 2025, May 2026, June 2026 and their 120 budget-override rows). They hold no actuals. Removing them makes December the first month in History and lets the importer treat anything before 25 Nov as pre-history without relying on the cut-off date.
 5. **Decide on the budget data** (section 6). That is a household decision, not a code fix.
 6. `.claude/settings.local.json` still lists two stale `E:`-path PowerShell permissions. Harmless; Claude is not allowed to edit permission files, so delete those two lines yourself if they bother you.
@@ -120,7 +120,6 @@ Still unverified by design: `api/ob-auth-url.js` and `api/ob-callback.js` (parke
 Each item has a "done when" so the next session can pick one and finish it.
 
 **P0 — first real data (this week)**
-- [ ] Push `master`; confirm the live site loads and the console is clean (Claude drives the browser pane; Jarryd types the password).
 - [ ] **First real import.** Jarryd exports a Halifax CSV; import in the Banking tab. Done when: the summary shows the expected counts, rows appear under review with sensible descriptions and dates, a second import of the same file adds 0 new rows, and confirming a row moves its amount into the Budget page for December. Check the Vercel function log for `ob-import` if anything looks off: the real Halifax column names and date format are the most likely surprise.
 - [ ] Remove the three empty test months if Jarryd agrees (delete their `month_budgets` first, then the `budget_months` rows). Done when: History starts at December 2026.
 
@@ -180,10 +179,17 @@ Things in the data that look like mistakes or need a decision (raise with Jarryd
 **Conventions**
 - Files are CRLF. Git shows "LF will be replaced by CRLF" warnings; ignore them.
 - Secrets live only in Vercel env vars. The Supabase anon key in `index.html` is public by design. Never put the service-role key, DB password or API keys in the repo (it is public).
-- Budget months run payday to payday: `start_date` is the nearest working day to the 25th of the previous calendar month. A transaction on the 24th belongs to the previous month. `monthIdFor()` implements this and returns null before the first month.
+- Budget months run payday to payday: `start_date` is the 25th of the previous calendar month, or the Friday before when the 25th is a weekend (`closestWorkingDay25` in `index.html`). A transaction on the 24th belongs to the previous month. `monthIdFor()` implements this and returns null before the first month.
 - Variance = budget − actual. Surplus = income − all outgoings. Effective budget for a month = `month_budgets` override if present, else `budget_items.budget_amount`.
 - Debits are stored negative in `ob_transactions.amount`; actuals use the absolute value. A transaction counts towards actuals only while its mapping is confirmed, not ignored, and assigned to a line; `adjustActual()` is the only code that changes `month_actuals` from bank data.
 - Commit messages: short imperative subject, body only when it adds something. Update `DESKTOP_CONTEXT.md` (and its date) in the same commit as any feature or data-structure change.
+
+**Monthly workflow (agreed 28 Nov 2026)**
+
+- **The budget month runs payday to payday.** Charlie is paid on the 25th; Jarryd gets his payslip on the 27th/28th and is paid on the last day of the month. The month called "December" therefore runs from the 25 Nov payday to 24 Dec, and most of the month's direct debits go out in its first week. When the 25th falls on a weekend the month starts on the Friday before (assumed: banks pay early; confirm on the first weekend payday).
+- **Salaries are not typed in.** Both land in the first week of the budget month (25th and month-end) and arrive through the statement import as credits, where they match the `Charlie` and `Jarryd` income lines. The payslip is only for checking the amount. Bonuses and other one-offs go in as ad-hoc income.
+- **The monthly sit-down is on or just after the 1st**, once Jarryd's pay has landed: export a Halifax CSV from the previous cut-off to today, import it, confirm the pending matches, glance at the closed month, and set the goal allocations for the month in progress. Weekly imports in between keep the picture current.
+- **First import:** set "Ignore transactions before" to **23 Oct 2026** so November 2026 (23 Oct to 24 Nov) loads as a complete baseline month alongside December so far.
 
 **Previewing** — `preview_start` with the `static` configuration serves the folder on port 3000 for the browser pane; "Try Demo Account" then "Demo Mode" on the Banking tab renders the review UI without a login. API routes only run on Vercel; test them with `curl` against the live URL after a push.
 

@@ -59,7 +59,14 @@ Monthly, five categories. Variance = budget − actual. Surplus = income − all
 - **Doggy Day Care £128.30** is identical to Charlie Hair's amount; the April figure was £100. Probably a copy-paste.
 - **Charlie Hair** sits under Variable (April had it under Pets); **Insurance** and **Vet Success** moved from Fixed to Pets. Fine if intended.
 - **Savings Transfer £800** disappeared and **Goals Funding** went from £400 to £2,000. Confirm the intended savings flow.
-- **December 2026 is the first live month.** It runs from the November payday (Wed 25 Nov 2026) and will be filled from Halifax statement exports. The three older months in the app (Nov 2025, May 2026, June 2026) were test data with no spending recorded and are due to be removed.
+- **November 2026 (23 Oct to 24 Nov) is the baseline month, December 2026 (from 25 Nov) the first month lived in the app.** Both are filled from Halifax statement exports. The three older months in the app (Nov 2025, May 2026, June 2026) were test data with no spending recorded and are due to be removed.
+
+## Monthly workflow (agreed 28 Nov 2026)
+
+- **The budget month runs payday to payday.** Charlie is paid on the 25th; Jarryd gets his payslip on the 27th/28th and is paid on the last day of the month. The month called "December" therefore runs from the 25 Nov payday to 24 Dec, and most of the month's direct debits go out in its first week. When the 25th falls on a weekend the month starts on the Friday before (assumed: banks pay early; confirm on the first weekend payday).
+- **Salaries are not typed in.** Both land in the first week of the budget month (25th and month-end) and arrive through the statement import as credits, where they match the `Charlie` and `Jarryd` income lines. The payslip is only for checking the amount. Bonuses and other one-offs go in as ad-hoc income.
+- **The monthly sit-down is on or just after the 1st**, once Jarryd's pay has landed: export a Halifax CSV from the previous cut-off to today, import it, confirm the pending matches, glance at the closed month, and set the goal allocations for the month in progress. Weekly imports in between keep the picture current.
+- **First import:** set "Ignore transactions before" to **23 Oct 2026** so November 2026 (23 Oct to 24 Nov) loads as a complete baseline month alongside December so far.
 
 ## What's built vs. pending in the app
 

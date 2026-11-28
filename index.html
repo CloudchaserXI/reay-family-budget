@@ -66,8 +66,9 @@ const PIE_COLORS=['#1B3A6B','#3B82F6','#F59E0B','#8B5CF6','#EC4899'];
 function closestWorkingDay25(year,month){
   const d=new Date(year,month,25);
   const dow=d.getDay();
+  // Payday falling on a weekend is paid on the Friday before (Sat → 24th, Sun → 23rd).
   if(dow===6)d.setDate(24);
-  else if(dow===0)d.setDate(26);
+  else if(dow===0)d.setDate(23);
   return d;
 }
 // Local-date ISO string. toISOString() converts to UTC first, which in BST shifted
