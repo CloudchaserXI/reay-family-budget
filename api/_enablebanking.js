@@ -90,15 +90,17 @@ export async function verifyUser(sb, req) {
 // argument is accepted for old call sites and ignored.
 export async function recomputeActual(sb, monthId, itemId) {
   if (!monthId || !itemId) return;
-  const { data: rows, error } = await sb
-    .from('ob_transaction_mappings')
-    .select('ob_transactions(amount)')
-    .eq('month_id', monthId)
-    .eq('item_id', itemId)
-    .eq('confirmed', true)
-    .eq('ignored', false);
+  const [{ data: rows, error }, { data: item }] = await Promise.all([
+    sb.from('ob_transaction_mappings').select('ob_transactions(amount)').eq('month_id', monthId).eq('item_id', itemId).eq('confirmed', true).eq('ignored', false),
+    sb.from('budget_items').select('budget_categories(name)').eq('id', itemId).maybeSingle(),
+  ]);
   if (error) throw error;
-  const bank = Math.round((rows || []).reduce((s, m) => s + Math.abs(parseFloat(m.ob_transactions?.amount) || 0), 0) * 100) / 100;
+  const isIncome = item?.budget_categories?.name === 'Income';
+  // Spending lines: debits add, credits (refunds) subtract. Income lines: credits add.
+  const bank = Math.round((rows || []).reduce((s, m) => {
+    const a = parseFloat(m.ob_transactions?.amount) || 0;
+    return s + (isIncome ? Math.abs(a) : a < 0 ? Math.abs(a) : -Math.abs(a));
+  }, 0) * 100) / 100;
   const { data: existing } = await sb
     .from('month_actuals')
     .select('manual_amount')

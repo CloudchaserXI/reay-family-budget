@@ -24,6 +24,8 @@ Anything you work out here about debit orders feeds straight into that. Please k
 
 ## How the budget is structured
 
+**Three kinds of outgoing (settled 28 Nov 2026):** **Fixed** lines are direct debits with an *expected* amount: the app checks each month whether it went out and whether the amount changed, and asks about cancellations. **Variable** lines are day-to-day spend with an optional target (most have none yet); what matters is the money *available* for day-to-day = income − fixed − savings & debt. **Savings & debt** lines are the planned transfers the monthly plan decides: Goals Funding (net of money sent to savings and brought back), Mav Investment, Credit Card Payments. Pets no longer exists as a category. The Emergency Fund is simply the part of the savings pot not earmarked for another goal.
+
 Monthly, five categories. Variance = budget − actual. Surplus = income − all outgoings.
 
 **Income** (£8,550/mo): Jarryd £4,200 · Charlie £4,350 · Other Income £0 · plus one-off ad-hoc income entries (bonuses etc.)
@@ -47,9 +49,9 @@ Monthly, five categories. Variance = budget − actual. Surplus = income − all
 
 **Variable** (£5,248.30/mo): Credit Card Payments £3,500 · Food £600 · Travel £600 · Food Extras £150 · Charlie Hair £128.30 · Petrol £100 · Lunches at work £100 · Cleaner £70
 
-**Pets** (£312.30/mo): Doggy Day Care £128.30 · Leia Food £100 · Insurance £35 · Leia Groom £32.50 · Vet Success £16.50
+**Savings & debt** (planned transfers): Goals Funding £2,000 · Mav Investment £100 · Credit Card Payments £3,500 (the card payments are what the current account shows; card spending itself is not itemised).
 
-**Savings** (£2,100/mo): Goals Funding £2,000 · Mav Investment £100 · Investments £0
+*(The pet lines now sit under Fixed (Vet Success, Pet Insurance) and Variable (Leia Food, Leia Groom, Doggy Day Care, Leia Misc). Many new Variable lines were added from the first import: Takeaways, Outings, Subscriptions Misc, Misc Spending, Golf, Health & Gym, House Renovations, Cleaning Products, Buy Now Pay Later, Vaping, Refunds, Lotto, Car Parking. Most have no target yet, by design.)*
 
 **As stored: £13,527 outgoings against £8,550 income, a shortfall of about £4,977 a month.** That cannot be the real plan, which is why the lines need a review (see "Things that look wrong" below).
 

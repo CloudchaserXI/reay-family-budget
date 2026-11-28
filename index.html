@@ -128,7 +128,7 @@ const sb=createClient('https://pajlrdnhldmixcxbfqis.supabase.co','eyJhbGciOiJIUz
 const gbp=n=>`£${(+n||0).toLocaleString('en-GB',{minimumFractionDigits:0,maximumFractionDigits:0})}`;
 const gbp2=n=>`£${Math.abs(+n||0).toLocaleString('en-GB',{minimumFractionDigits:2,maximumFractionDigits:2})}`;
 const pct=(n,d)=>d?`${((n/d)*100).toFixed(0)}%`:'0%';
-const CAT_COLORS={Income:'#10B981',Fixed:'#1B3A6B',Variable:'#3B82F6',Pets:'#F59E0B',Savings:'#8B5CF6'};
+const CAT_COLORS={Income:'#10B981',Fixed:'#1B3A6B',Variable:'#3B82F6',Pets:'#F59E0B',Savings:'#8B5CF6','Savings & debt':'#8B5CF6'};
 const PIE_COLORS=['#1B3A6B','#3B82F6','#F59E0B','#8B5CF6','#EC4899'];
 
 function closestWorkingDay25(year,month){
@@ -142,6 +142,47 @@ function closestWorkingDay25(year,month){
 // Local-date ISO string. toISOString() converts to UTC first, which in BST shifted
 // midnight local dates back a day (June 2026 was stored as 2026-05-31).
 function toISO(d){const p=n=>String(n).padStart(2,'0');return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}`}
+
+// Which kind of money a category holds. Fixed = expected direct debits; commit = savings & debt
+// (planned transfers the Plan decides); variable = day-to-day spend against what is available.
+function categoryKind(name){const n=(name||'').toLowerCase();if(n==='income')return 'income';if(n.startsWith('fixed'))return 'fixed';if(n.includes('saving')||n.includes('debt'))return 'commit';return 'variable';}
+// A budget month's bounds (payday to the day before the next payday) and where today falls in it.
+function monthBounds(month){
+  if(!month)return null;
+  const start=month.start_date||month.month_date;
+  const d=new Date(month.month_date+'T00:00:00');const e=closestWorkingDay25(d.getFullYear(),d.getMonth());e.setDate(e.getDate()-1);const end=toISO(e);
+  const today=toISO(new Date());
+  const days=(a,b)=>Math.round((new Date(b+'T00:00:00')-new Date(a+'T00:00:00'))/864e5)+1;
+  const dayTotal=days(start,end)>0?days(start,end):null;
+  const dayNow=today<start?0:Math.min(dayTotal||9999,days(start,today));
+  return{start,end,today,dayTotal,dayNow,ended:today>end};
+}
+// The month's money model: income − fixed expected − savings & debt planned = available for day-to-day.
+function computeMonth(d,month){
+  const{categories,items,actuals,monthBudgets,adhocList=[],oneoffs=[],obMappings=[],obTransactions=[]}=d;
+  if(!month)return null;
+  const kind=item=>categoryKind(categories.find(c=>c.id===item.category_id)?.name);
+  const plan=item=>{const ov=monthBudgets.find(b=>b.month_id===month.id&&b.item_id===item.id);return parseFloat(ov?ov.budget_amount:item.budget_amount)||0;};
+  const act=item=>{const a=actuals.find(a=>a.month_id===month.id&&a.item_id===item.id);return a?(parseFloat(a.actual_amount)||0):null;};
+  const adhoc=adhocList.filter(a=>a.month_id===month.id).reduce((s,a)=>s+(parseFloat(a.amount)||0),0);
+  const oneoffsIncome=oneoffs.filter(o=>o.month_id===month.id&&!o.goal_id).reduce((s,o)=>s+(parseFloat(o.amount)||0),0);
+  const sum=(k,f)=>items.filter(i=>kind(i)===k).reduce((s,i)=>s+(f(i)||0),0);
+  const m={kind,plan,act,adhoc,oneoffsIncome,
+    incomePlan:sum('income',plan)+adhoc,incomeActual:sum('income',act)+adhoc,
+    fixedExpected:sum('fixed',plan),fixedActual:sum('fixed',act),
+    commitPlan:sum('commit',plan),commitActual:sum('commit',act),
+    variableTargets:sum('variable',plan),variableActual:sum('variable',act)};
+  // Savings & debt lines move money both ways: sent (debits) and brought back (credits).
+  const commitIds=new Set(items.filter(i=>kind(i)==='commit').map(i=>i.id));
+  let sent=0,back=0;
+  for(const mp of obMappings){if(mp.month_id!==month.id||!mp.confirmed||mp.ignored||!commitIds.has(mp.item_id))continue;const t=obTransactions.find(x=>x.id===mp.transaction_id);if(!t)continue;const a=parseFloat(t.amount)||0;if(a<0)sent+=Math.abs(a);else back+=a;}
+  m.commitSent=sent;m.commitBack=back;
+  // Available for day-to-day: income, less fixed, less what is planned for savings & debt (or more if more was sent),
+  // plus anything brought back from savings this month.
+  m.available=m.incomePlan-m.fixedExpected-Math.max(m.commitPlan,sent)+back-m.oneoffsIncome;
+  m.left=m.available-m.variableActual;
+  return m;
+}
 
 // ── Primitives ────────────────────────────────────────────────────────────────
 function Spinner({sm}){
@@ -281,17 +322,12 @@ function Dashboard({d,go}){
     const r=innerRadius+(outerRadius-innerRadius)*0.5,x=cx+r*Math.cos(-midAngle*RADIAN),y=cy+r*Math.sin(-midAngle*RADIAN);
     return React.createElement('text',{x,y,fill:'white',textAnchor:'middle',dominantBaseline:'central',fontSize:11,fontWeight:'bold'},`${(percent*100).toFixed(0)}%`);
   };
-  const catBar=[...categories].sort((a,b)=>a.sort_order-b.sort_order).filter(c=>c.name!=='Income').map(cat=>({name:cat.name,budget:Math.round(items.filter(i=>i.category_id===cat.id).reduce((s,i)=>s+getBudget(i.id),0))}));
-  // Today: where the month in progress stands and what needs doing.
-  const todayIso=toISO(new Date());
-  const monthStart=latestMonth?(latestMonth.start_date||latestMonth.month_date):null;
-  const monthEnd=(()=>{if(!latestMonth)return null;const d=new Date(latestMonth.month_date+'T00:00:00');const e=closestWorkingDay25(d.getFullYear(),d.getMonth());e.setDate(e.getDate()-1);return toISO(e);})();
-  const daysBetween=(a,b)=>Math.round((new Date(b+'T00:00:00')-new Date(a+'T00:00:00'))/864e5)+1;
-  const dayTotal=(()=>{if(!monthStart||!monthEnd)return null;const n=daysBetween(monthStart,monthEnd);return n>0?n:null;})();
-  const dayNow=monthStart?Math.max(0,Math.min(dayTotal||999,daysBetween(monthStart,todayIso<monthStart?monthStart:todayIso))):null;
-  const actualFor=itemId=>latestMonth?(parseFloat(actuals.find(a=>a.month_id===latestMonth.id&&a.item_id===itemId)?.actual_amount)||0):0;
-  const spentSoFar=items.filter(i=>expenseCats.find(c=>c.id===i.category_id)).reduce((s,i)=>s+actualFor(i.id),0);
-  const incomeSoFar=items.filter(i=>incomeCats.find(c=>c.id===i.category_id)).reduce((s,i)=>s+actualFor(i.id),0)+adhocTotal;
+  const catBar=[...categories].sort((a,b)=>a.sort_order-b.sort_order).filter(c=>c.name!=='Income').map(cat=>({name:cat.name,budget:Math.round(items.filter(i=>i.category_id===cat.id).reduce((s,i)=>s+getBudget(i.id),0))})).filter(x=>x.budget>0);
+  // Today: where the month in progress stands and what needs doing (same money model as the Budget tab).
+  const mm=computeMonth(d,latestMonth);
+  const bounds=monthBounds(latestMonth);
+  const dayTotal=bounds?.dayTotal||null;const dayNow=bounds?.dayNow||0;
+  const incomeSoFar=mm?mm.incomeActual:0;const spentSoFar=mm?mm.variableActual:0;const available=mm?mm.available:0;const leftToSpend=mm?mm.left:0;
   const pendingReview=obMappings.filter(m=>!m.confirmed&&!m.ignored).length;
   const thisPlan=latestMonth?plans.find(p=>p.month_id===latestMonth.id):null;
   const oneoffsDue=latestMonth?oneoffs.filter(o=>o.month_id===latestMonth.id&&!o.paid):[];
@@ -306,10 +342,10 @@ function Dashboard({d,go}){
       )
     ),
     React.createElement('div',{className:'grid grid-cols-2 sm:grid-cols-4 gap-x-6 gap-y-3'},
-      React.createElement('div',null,React.createElement('p',{className:'text-blue-300 text-xs font-semibold uppercase tracking-wide'},'Income so far'),React.createElement('p',{className:'text-xl font-bold text-emerald-300'},gbp(incomeSoFar)),React.createElement('p',{className:'text-blue-300 text-xs'},'of '+gbp(totalIncome)+' planned')),
-      React.createElement('div',null,React.createElement('p',{className:'text-blue-300 text-xs font-semibold uppercase tracking-wide'},'Spent so far'),React.createElement('p',{className:'text-xl font-bold '+(spentSoFar>totalExpenses?'text-red-300':'')},gbp(spentSoFar)),React.createElement('p',{className:'text-blue-300 text-xs'},'of '+gbp(totalExpenses)+' planned')),
-      React.createElement('div',null,React.createElement('p',{className:'text-blue-300 text-xs font-semibold uppercase tracking-wide'},'Left to spend'),React.createElement('p',{className:'text-xl font-bold '+(totalExpenses-spentSoFar>=0?'text-emerald-300':'text-red-300')},gbp(totalExpenses-spentSoFar)),dayTotal&&dayNow<dayTotal&&React.createElement('p',{className:'text-blue-300 text-xs'},gbp((totalExpenses-spentSoFar)/Math.max(1,dayTotal-dayNow))+' a day for '+(dayTotal-dayNow)+' days')),
-      React.createElement('div',null,React.createElement('p',{className:'text-blue-300 text-xs font-semibold uppercase tracking-wide'},'Month progress'),React.createElement('div',{className:'bg-white/20 rounded-full h-2.5 overflow-hidden mt-2'},React.createElement('div',{className:'h-2.5 rounded-full bg-gradient-to-r from-emerald-400 to-emerald-300',style:{width:(dayTotal?Math.round(100*dayNow/dayTotal):0)+'%'}})),React.createElement('p',{className:'text-blue-300 text-xs mt-1'},'spend '+(totalExpenses?Math.round(100*spentSoFar/totalExpenses):0)+'% · time '+(dayTotal?Math.round(100*dayNow/dayTotal):0)+'%'))
+      React.createElement('div',null,React.createElement('p',{className:'text-blue-300 text-xs font-semibold uppercase tracking-wide'},'Income so far'),React.createElement('p',{className:'text-xl font-bold text-emerald-300'},gbp(incomeSoFar)),React.createElement('p',{className:'text-blue-300 text-xs'},'of '+gbp(mm?mm.incomePlan:0)+' expected')),
+      React.createElement('div',null,React.createElement('p',{className:'text-blue-300 text-xs font-semibold uppercase tracking-wide'},'Available day-to-day'),React.createElement('p',{className:'text-xl font-bold '+(available>=0?'':'text-red-300')},gbp(available)),React.createElement('p',{className:'text-blue-300 text-xs'},'after fixed, savings & debt')),
+      React.createElement('div',null,React.createElement('p',{className:'text-blue-300 text-xs font-semibold uppercase tracking-wide'},'Left to spend'),React.createElement('p',{className:'text-xl font-bold '+(leftToSpend>=0?'text-emerald-300':'text-red-300')},gbp(leftToSpend)),React.createElement('p',{className:'text-blue-300 text-xs'},gbp(spentSoFar)+' spent'+(dayTotal&&dayNow<dayTotal&&leftToSpend>0?' · '+gbp(leftToSpend/Math.max(1,dayTotal-dayNow))+' a day for '+(dayTotal-dayNow)+' days':''))),
+      React.createElement('div',null,React.createElement('p',{className:'text-blue-300 text-xs font-semibold uppercase tracking-wide'},'Month progress'),React.createElement('div',{className:'bg-white/20 rounded-full h-2.5 overflow-hidden mt-2'},React.createElement('div',{className:'h-2.5 rounded-full bg-gradient-to-r from-emerald-400 to-emerald-300',style:{width:(dayTotal?Math.round(100*dayNow/dayTotal):0)+'%'}})),React.createElement('p',{className:'text-blue-300 text-xs mt-1'},'spend '+(available>0?Math.round(100*spentSoFar/available):0)+'% · time '+(dayTotal?Math.round(100*dayNow/dayTotal):0)+'%'))
     )
   );
   return React.createElement('div',{className:'space-y-6 fade-in'},
@@ -445,47 +481,41 @@ function Budget({d,session}){
   const[newItemAmt,setNewItemAmt]=useState('');
   const[saving,setSaving]=useState(false);
   const[editMode,setEditMode]=useState(false);
-  const ROW='grid grid-cols-[minmax(0,1fr)_6.5rem_6.5rem_2.5rem] sm:grid-cols-[minmax(0,1fr)_7.5rem_7.5rem_4.5rem_3rem] items-center gap-x-3';
-  // Leaving edit mode closes any open editors.
+  const ROW='grid grid-cols-[minmax(0,1fr)_6.5rem_6.5rem_2.5rem] sm:grid-cols-[minmax(0,1fr)_7.5rem_7.5rem_5.5rem_3rem] items-center gap-x-3';
   const leaveEdit=()=>{setEditMode(false);setEditBudgetKey(null);setEditNameKey(null);setEditActualKey(null);setAddingTo(null);setShowAddAdhoc(false);};
-  // Move a line up or down within its category; sort_order is rewritten 1..n for the whole category.
-  const moveItem=(item,dir)=>run(async()=>{
-    const sibs=items.filter(i=>i.category_id===item.category_id);const idx=sibs.indexOf(item);const j=idx+dir;if(idx<0||j<0||j>=sibs.length)return;
-    const order=[...sibs];order.splice(idx,1);order.splice(j,0,item);
-    for(let k=0;k<order.length;k++){if(order[k].sort_order!==k+1){const{error}=await sb.from('budget_items').update({sort_order:k+1}).eq('id',order[k].id);if(error)throw error;}}
-  });
 
-  const toggle=id=>setExpanded(e=>({...e,[id]:e[id]===false?true:false}));
   const mid=selectedMonth?.id;
-  const catOf=item=>categories.find(c=>c.id===item.category_id)?.name;
-
-  const getBudget=itemId=>{
-    if(mid){const mb=monthBudgets.find(b=>b.month_id===mid&&b.item_id===itemId);if(mb)return parseFloat(mb.budget_amount);}
-    const it=allItems.find(i=>i.id===itemId)||items.find(i=>i.id===itemId);return it?parseFloat(it.budget_amount):0;
-  };
-  const getActual=itemId=>{
-    if(!mid)return null;
-    const a=actuals.find(a=>a.month_id===mid&&a.item_id===itemId);
-    return a!=null?parseFloat(a.actual_amount):null;
-  };
-  // Confirmed bank transactions behind a line's actual for this month.
+  const mm=computeMonth(d,selectedMonth);
+  const bounds=monthBounds(selectedMonth);
+  const kind=item=>mm?mm.kind(item):'variable';
+  const getBudget=itemId=>{const it=allItems.find(i=>i.id===itemId)||items.find(i=>i.id===itemId);if(!it)return 0;return mm?mm.plan(it):parseFloat(it.budget_amount)||0;};
+  const getActual=itemId=>{const it=allItems.find(i=>i.id===itemId)||items.find(i=>i.id===itemId);if(!it||!mm)return null;return mm.act(it);};
+  const getManual=itemId=>{if(!mid)return 0;const a=actuals.find(a=>a.month_id===mid&&a.item_id===itemId);return a?parseFloat(a.manual_amount)||0:0;};
   const txFor=itemId=>mid?obMappings.filter(m=>m.month_id===mid&&m.item_id===itemId&&m.confirmed&&!m.ignored).map(m=>({m,tx:obTransactions.find(t=>t.id===m.transaction_id)})).filter(x=>x.tx).sort((a,b)=>a.tx.transaction_date<b.tx.transaction_date?1:-1):[];
+  const bankSum=itemId=>txFor(itemId).reduce((s,x)=>{const a=parseFloat(x.tx.amount)||0;const it=allItems.find(i=>i.id===itemId);return s+(kind(it)==='income'?Math.abs(a):(a<0?Math.abs(a):-Math.abs(a)));},0);
+  // Fixed lines are "expected": paid / changed / not yet / missing, not over / under.
+  const fixedStatus=item=>{
+    if(kind(item)!=='fixed'||!mid)return null;
+    const exp=getBudget(item.id),a=getActual(item.id);
+    const ended=bounds&&bounds.ended,late=ended||(bounds&&bounds.dayNow>=12);
+    if(a==null||a===0)return late?{k:'missing',label:ended?'missing':'not seen yet'}:{k:'pending',label:'not yet'};
+    if(exp>0&&Math.abs(a-exp)/exp<=0.05)return{k:'paid',label:'paid'};
+    if(exp>0)return{k:'changed',label:(a>exp?'+':'−')+gbp2(Math.abs(a-exp))};
+    return{k:'paid',label:'paid'};
+  };
+  const review=mid?items.filter(i=>kind(i)==='fixed').map(i=>({item:i,st:fixedStatus(i)})).filter(x=>x.st&&(x.st.k==='missing'||x.st.k==='changed')):[];
 
   const run=async fn=>{setSaving(true);try{await fn();await refresh();}catch(err){alert(err.message||'Something went wrong');}finally{setSaving(false);}};
-  // Manual amount sits on top of the bank lines: actual = bank sum + manual. Bank sum is recomputed server-side on every decision, client-side here.
-  const bankSum=itemId=>txFor(itemId).reduce((s,x)=>s+Math.abs(parseFloat(x.tx.amount)||0),0);
-  const getManual=itemId=>{if(!mid)return 0;const a=actuals.find(a=>a.month_id===mid&&a.item_id===itemId);return a?parseFloat(a.manual_amount)||0:0;};
   const saveActual=itemId=>run(async()=>{if(!mid)return;const manual=parseFloat(editVal)||0;const{error}=await sb.from('month_actuals').upsert({month_id:mid,item_id:itemId,manual_amount:manual,actual_amount:Math.round((bankSum(itemId)+manual)*100)/100},{onConflict:'month_id,item_id'});if(error)throw error;setEditActualKey(null);});
   const saveBudget=itemId=>run(async()=>{if(!mid)return;const{error}=await sb.from('month_budgets').upsert({month_id:mid,item_id:itemId,budget_amount:parseFloat(editVal)||0},{onConflict:'month_id,item_id'});if(error)throw error;setEditBudgetKey(null);});
-  // Standing amount: the master figure every future month starts from (and this month's override).
-  const saveStanding=itemId=>run(async()=>{const amt=parseFloat(editVal)||0;const{error}=await sb.from('budget_items').update({budget_amount:amt}).eq('id',itemId);if(error)throw error;if(mid)await sb.from('month_budgets').upsert({month_id:mid,item_id:itemId,budget_amount:amt},{onConflict:'month_id,item_id'});setEditBudgetKey(null);});
+  const saveStanding=(itemId,value)=>run(async()=>{const amt=parseFloat(value!==undefined?value:editVal)||0;const{error}=await sb.from('budget_items').update({budget_amount:amt}).eq('id',itemId);if(error)throw error;if(mid)await sb.from('month_budgets').upsert({month_id:mid,item_id:itemId,budget_amount:amt},{onConflict:'month_id,item_id'});setEditBudgetKey(null);});
   const saveName=itemId=>run(async()=>{if(!editVal.trim())return;const{error}=await sb.from('budget_items').update({name:editVal.trim()}).eq('id',itemId);if(error)throw error;setEditNameKey(null);});
-  // Lines are retired, never deleted: deleting would take every month's history with it.
   const retireItem=item=>{if(!confirm('Retire "'+item.name+'"? It disappears from the budget from now on; past months keep their figures.'))return;run(async()=>{const{error}=await sb.from('budget_items').update({is_active:false}).eq('id',item.id);if(error)throw error;});};
+  const moveToCategory=(item,catId)=>run(async()=>{const n=items.filter(i=>i.category_id===catId).length;const{error}=await sb.from('budget_items').update({category_id:catId,sort_order:n+1}).eq('id',item.id);if(error)throw error;});
+  const moveItem=(item,dir)=>run(async()=>{const sibs=items.filter(i=>i.category_id===item.category_id);const idx=sibs.indexOf(item);const j=idx+dir;if(idx<0||j<0||j>=sibs.length)return;const order=[...sibs];order.splice(idx,1);order.splice(j,0,item);for(let k=0;k<order.length;k++){if(order[k].sort_order!==k+1){const{error}=await sb.from('budget_items').update({sort_order:k+1}).eq('id',order[k].id);if(error)throw error;}}});
   const addItem=catId=>run(async()=>{if(!newItemName.trim())return;const existing=items.filter(i=>i.category_id===catId);const{data:newItem,error}=await sb.from('budget_items').insert({category_id:catId,name:newItemName.trim(),budget_amount:parseFloat(newItemAmt)||0,sort_order:existing.length+1,is_active:true}).select().single();if(error)throw error;if(mid)await sb.from('month_budgets').insert({month_id:mid,item_id:newItem.id,budget_amount:parseFloat(newItemAmt)||0});setNewItemName('');setNewItemAmt('');setAddingTo(null);});
   const saveAdhoc=()=>run(async()=>{if(!mid||!adhocDesc.trim())return;const{error}=await sb.from('month_adhoc_income').insert({month_id:mid,description:adhocDesc.trim(),amount:parseFloat(adhocAmt)||0});if(error)throw error;setAdhocDesc('');setAdhocAmt('');setShowAddAdhoc(false);});
   const deleteAdhoc=id=>run(async()=>{await sb.from('month_adhoc_income').delete().eq('id',id);});
-  // Undo a bank match from here: it goes back to the Banking review list and the actual is reduced server-side.
   const undoTx=async x=>{
     if(!session?.access_token)return;setBusyUndo(x.m.id);
     try{const res=await fetch('/api/ob-confirm',{method:'POST',headers:{Authorization:'Bearer '+session.access_token,'Content-Type':'application/json'},body:JSON.stringify({mappingId:x.m.id,confirmed:false})});const data=await res.json();if(!res.ok)throw new Error(data.error||'Undo failed');if(patchMappings)patchMappings(prev=>prev.map(q=>q.id===x.m.id?{...q,confirmed:false}:q));await refresh();}
@@ -496,59 +526,39 @@ function Budget({d,session}){
     setAddingMonth(true);
     const last=months.length>0?months[months.length-1]:null;
     let ny,nm;
-    if(last){const d=new Date(last.month_date+'T00:00:00');nm=d.getMonth()+1;ny=d.getFullYear();if(nm>11){nm=0;ny++;}}
+    if(last){const dd=new Date(last.month_date+'T00:00:00');nm=dd.getMonth()+1;ny=dd.getFullYear();if(nm>11){nm=0;ny++;}}
     else{const n=new Date();nm=n.getMonth();ny=n.getFullYear();}
-    const startDate=closestWorkingDay25(nm===0?ny-1:ny,nm===0?11:nm-1); // payday of the previous calendar month
+    const startDate=closestWorkingDay25(nm===0?ny-1:ny,nm===0?11:nm-1);
     const monthDate=new Date(ny,nm,1);
     const label=monthDate.toLocaleDateString('en-GB',{month:'long',year:'numeric'});
     const{data:newMonth}=await sb.from('budget_months').insert({month_label:label,month_date:toISO(monthDate),start_date:toISO(startDate)}).select().single();
-    // Freeze the closing month — lock in budget_amount for any item without an explicit override
     if(last){
       const unset=items.filter(item=>!monthBudgets.find(b=>b.month_id===last.id&&b.item_id===item.id));
-      if(unset.length>0){
-        await sb.from('month_budgets').upsert(
-          unset.map(item=>({month_id:last.id,item_id:item.id,budget_amount:parseFloat(item.budget_amount)})),
-          {onConflict:'month_id,item_id'}
-        );
-      }
+      if(unset.length>0)await sb.from('month_budgets').upsert(unset.map(item=>({month_id:last.id,item_id:item.id,budget_amount:parseFloat(item.budget_amount)})),{onConflict:'month_id,item_id'});
     }
-    // Copy budgets forward into the new month (standing amounts, not last month's one-off overrides, for Income lines whose budget tracks actual pay)
-    const entries=items.map(item=>{
-      let amount;
-      if(last&&catOf(item)!=='Income'){const prev=monthBudgets.find(b=>b.month_id===last.id&&b.item_id===item.id);amount=prev?parseFloat(prev.budget_amount):parseFloat(item.budget_amount);}
-      else amount=parseFloat(item.budget_amount);
-      return{month_id:newMonth.id,item_id:item.id,budget_amount:amount};
-    });
+    const entries=items.map(item=>{let amount;if(last&&kind(item)!=='income'){const prev=monthBudgets.find(b=>b.month_id===last.id&&b.item_id===item.id);amount=prev?parseFloat(prev.budget_amount):parseFloat(item.budget_amount);}else amount=parseFloat(item.budget_amount);return{month_id:newMonth.id,item_id:item.id,budget_amount:amount};});
     await sb.from('month_budgets').insert(entries);
-    await refresh();
-    setAddingMonth(false);
-    setSelectedMonth({...newMonth});
+    await refresh();setAddingMonth(false);setSelectedMonth({...newMonth});
   };
 
   const adhocForMonth=adhocList.filter(a=>mid&&a.month_id===mid);
-  const adhocTotal=adhocForMonth.reduce((s,a)=>s+parseFloat(a.amount),0);
-  const incomeItems=items.filter(i=>catOf(i)==='Income'),outItems=items.filter(i=>catOf(i)!=='Income');
-  const totalIncome=incomeItems.reduce((s,i)=>s+getBudget(i.id),0)+adhocTotal;
-  const totalExpenses=outItems.reduce((s,i)=>s+getBudget(i.id),0);
-  const actualIncome=incomeItems.reduce((s,i)=>s+(getActual(i.id)||0),0)+adhocTotal;
-  const actualOut=outItems.reduce((s,i)=>s+(getActual(i.id)||0),0);
-  const surplus=totalIncome-totalExpenses;
-  const goalsFundingItem=items.find(i=>i.name==='Goals Funding');
-  const goalsFundingAmt=goalsFundingItem&&mid?getBudget(goalsFundingItem.id):0;
-  const extraAfterGoals=surplus-goalsFundingAmt;
   const startLabel=selectedMonth?.start_date?new Date(selectedMonth.start_date+'T00:00:00').toLocaleDateString('en-GB',{weekday:'short',day:'numeric',month:'short'}):null;
   const last=months.length>0?months[months.length-1]:null;
   let nextLabel='';
-  if(last){const d=new Date(last.month_date+'T00:00:00');let nm=d.getMonth()+1,ny=d.getFullYear();if(nm>11){nm=0;ny++;}nextLabel=new Date(ny,nm,1).toLocaleDateString('en-GB',{month:'long',year:'numeric'});}
+  if(last){const dd=new Date(last.month_date+'T00:00:00');let nm=dd.getMonth()+1,ny=dd.getFullYear();if(nm>11){nm=0;ny++;}nextLabel=new Date(ny,nm,1).toLocaleDateString('en-GB',{month:'long',year:'numeric'});}
   else nextLabel=new Date().toLocaleDateString('en-GB',{month:'long',year:'numeric'});
   const fmtD=s=>new Date(s+'T00:00:00').toLocaleDateString('en-GB',{day:'numeric',month:'short'});
-  const stat=(label,value,cls,extra)=>React.createElement('div',{className:extra||''},React.createElement('p',{className:'text-blue-300 text-xs font-semibold uppercase tracking-wide'},label),React.createElement('p',{className:'text-xl font-bold '+(cls||'')},value));
+  const stat=(label,value,cls,sub)=>React.createElement('div',null,React.createElement('p',{className:'text-blue-300 text-xs font-semibold uppercase tracking-wide'},label),React.createElement('p',{className:'text-xl font-bold '+(cls||'')},value),sub&&React.createElement('p',{className:'text-blue-300 text-xs'},sub));
+  const colWord={income:'expected',fixed:'expected',commit:'planned',variable:'target · optional'};
+  const catKind=cat=>{const n=(cat.name||'').toLowerCase();if(n==='income')return 'income';if(n.startsWith('fixed'))return 'fixed';if(n.includes('saving')||n.includes('debt'))return 'commit';return 'variable';};
+  const chipCls={paid:'bg-emerald-50 text-emerald-700 border-emerald-200',changed:'bg-amber-50 text-amber-700 border-amber-200',missing:'bg-red-50 text-red-600 border-red-200',pending:'bg-slate-50 text-slate-400 border-slate-200'};
+  const statusChip=st=>st&&React.createElement('span',{className:'inline-block text-[10px] font-semibold px-1.5 py-0.5 rounded-full border '+chipCls[st.k]},st.label);
 
   return React.createElement('div',{className:'space-y-4 fade-in'},
     React.createElement('div',{className:'flex flex-wrap items-center justify-between gap-3'},
       React.createElement('div',null,
         React.createElement('h2',{className:'text-xl font-bold text-slate-800'},'Budget'),
-        React.createElement('p',{className:'text-slate-400 text-sm mt-0.5'},selectedMonth?`${selectedMonth.month_label}${startLabel?` · from ${startLabel}`:''} · the plan, line by line, against what the bank shows`:'Select or create a month')
+        React.createElement('p',{className:'text-slate-400 text-sm mt-0.5'},selectedMonth?`${selectedMonth.month_label}${startLabel?` · from ${startLabel}`:''}${bounds?.dayTotal?` · day ${bounds.dayNow} of ${bounds.dayTotal}`:''}`:'Select or create a month')
       ),
       React.createElement('div',{className:'flex items-center gap-2 flex-wrap'},
         React.createElement('select',{className:'bg-white border border-slate-200 rounded-xl px-3 py-2 text-sm font-medium text-slate-700 shadow-sm',value:selectedMonth?.id||'',onChange:e=>setSelectedMonth(months.find(m=>m.id===parseInt(e.target.value))||null)},
@@ -559,51 +569,73 @@ function Budget({d,session}){
         React.createElement('button',{onClick:()=>editMode?leaveEdit():setEditMode(true),className:editMode?'bg-ember-500 hover:bg-ember-600 text-navy-900 text-sm font-semibold px-4 py-2 rounded-xl shadow-sm':'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 text-sm font-medium px-4 py-2 rounded-xl shadow-sm'},editMode?'Done':'Edit plan')
       )
     ),
-    React.createElement('div',{className:'bg-navy-800 text-white rounded-2xl px-6 py-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-x-6 gap-y-3'},
-      stat('Income (plan)',gbp(totalIncome),'text-emerald-300'),
-      stat('Income so far',gbp(actualIncome),'text-emerald-200'),
-      stat('Outgoings (plan)',gbp(totalExpenses)),
-      stat('Spent so far',gbp(actualOut),actualOut>totalExpenses?'text-red-300':''),
-      stat('Left to spend',gbp(totalExpenses-actualOut),totalExpenses-actualOut>=0?'text-emerald-300':'text-red-300'),
-      stat('Surplus (plan)',gbp(surplus),surplus>=0?'text-emerald-300':'text-red-300')
+    mm&&React.createElement('div',{className:'bg-navy-800 text-white rounded-2xl px-6 py-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-x-6 gap-y-3'},
+      stat('Income',gbp(mm.incomeActual>0?mm.incomeActual:mm.incomePlan),'text-emerald-300',mm.incomeActual>0?'arrived':'expected'),
+      stat('Fixed',gbp(mm.fixedExpected),'',mm.fixedActual?gbp(mm.fixedActual)+' paid so far':'expected this month'),
+      stat('Savings & debt',gbp(mm.commitPlan),'',mm.commitSent||mm.commitBack?gbp(mm.commitSent)+' sent'+(mm.commitBack?' · '+gbp(mm.commitBack)+' back · net '+gbp(mm.commitSent-mm.commitBack):''):'planned'),
+      stat('Available day-to-day',gbp(mm.available),mm.available>=0?'text-emerald-300':'text-red-300','income − fixed − savings & debt'),
+      stat('Day-to-day spent',gbp(mm.variableActual),mm.variableActual>mm.available?'text-red-300':'',mm.available>0?Math.round(100*mm.variableActual/mm.available)+'% of available':''),
+      stat('Left',gbp(mm.left),mm.left>=0?'text-emerald-300':'text-red-300',bounds?.dayTotal&&bounds.dayNow<bounds.dayTotal&&mm.left>0?gbp(mm.left/Math.max(1,bounds.dayTotal-bounds.dayNow))+' a day for '+(bounds.dayTotal-bounds.dayNow)+' days':'')
     ),
-    editMode&&React.createElement('p',{className:'text-xs text-ember-600 px-1'},'Edit mode · click a name to rename · click a budget to change it for this month or for good · ▲▼ reorder · retire removes a line from now on · actuals come from the bank, plus any cash amount you add'),
-    goalsFundingAmt>0&&React.createElement('p',{className:'text-xs text-slate-400 px-1'},'Extra after Goals Funding on the plan: '+gbp(extraAfterGoals)+'. Disposable income '+pct(surplus,totalIncome)+'.'),
+    editMode&&React.createElement('p',{className:'text-xs text-ember-600 px-1'},'Edit mode · click a name to rename · pick a category to move a line · click an amount to change it for this month or for good · ▲▼ reorder · retire removes a line from now on · actuals come from the bank, plus any cash amount you add'),
+    !editMode&&review.length>0&&React.createElement('div',{className:'bg-white rounded-2xl border border-amber-200 shadow-sm overflow-hidden'},
+      React.createElement('div',{className:'px-5 py-3 border-b border-amber-100 bg-amber-50 flex items-center justify-between'},React.createElement('p',{className:'font-semibold text-amber-800 text-sm'},'Fixed payments to check · '+review.length),React.createElement('p',{className:'text-xs text-amber-700'},'missing = did not go out; changed = different amount from expected')),
+      React.createElement('div',{className:'divide-y divide-slate-100'},...review.map(({item,st})=>React.createElement('div',{key:item.id,className:'px-5 py-2.5 flex flex-wrap items-center gap-3 text-sm'},
+        React.createElement('span',{className:'font-medium text-slate-800 flex-1 min-w-[10rem]'},item.name),
+        React.createElement('span',{className:'text-slate-500'},'expected '+gbp2(getBudget(item.id))+(st.k==='changed'?' · paid '+gbp2(getActual(item.id)):'')),
+        statusChip(st),
+        st.k==='changed'&&React.createElement('button',{onClick:()=>{if(confirm('Set the standing amount for '+item.name+' to '+gbp2(getActual(item.id))+'?'))saveStanding(item.id,getActual(item.id));},disabled:saving,className:'text-xs font-semibold text-navy-800 hover:underline'},'set expected to '+gbp2(getActual(item.id))),
+        st.k==='missing'&&React.createElement('button',{onClick:()=>retireItem(item),disabled:saving,className:'text-xs font-semibold text-red-600 hover:underline'},'cancelled · retire'),
+        React.createElement('button',{onClick:()=>{setExpanded(e=>({...e,[item.category_id]:true}));setOpenTx(item.id);},className:'text-xs text-slate-400 hover:text-slate-600'},'look')
+      )))
+    ),
     selectedMonth&&React.createElement('div',{className:ROW+' px-5 text-xs font-semibold text-slate-400 uppercase tracking-wide'},
       React.createElement('div',null,'Item'),
-      React.createElement('div',{className:'text-right'},'Budget'),
+      React.createElement('div',{className:'text-right'},'Plan'),
       React.createElement('div',{className:'text-right'},'Actual'),
-      React.createElement('div',{className:'text-right hidden sm:block'},'Left'),
+      React.createElement('div',{className:'text-right hidden sm:block'},'Status'),
       React.createElement('div',null)
     ),
-    ...[...categories].sort((a,b)=>a.sort_order-b.sort_order).map(cat=>{
+    ...[...categories].sort((a,b)=>a.sort_order-b.sort_order).filter(cat=>editMode||items.some(i=>i.category_id===cat.id)).map(cat=>{
+      const ck=catKind(cat);
       const catItems=items.filter(i=>i.category_id===cat.id);
-      const catBudget=catItems.reduce((s,i)=>s+getBudget(i.id),0)+(cat.name==='Income'?adhocTotal:0);
-      const catActual=catItems.reduce((s,i)=>s+(getActual(i.id)||0),0)+(cat.name==='Income'?adhocTotal:0);
+      const adhocTotal=ck==='income'?adhocForMonth.reduce((s,a)=>s+parseFloat(a.amount),0):0;
+      const catBudget=catItems.reduce((s,i)=>s+getBudget(i.id),0)+adhocTotal;
+      const catActual=catItems.reduce((s,i)=>s+(getActual(i.id)||0),0)+adhocTotal;
+      const targeted=catItems.filter(i=>getBudget(i.id)>0);
+      const catLeft=ck==='variable'?(targeted.length?targeted.reduce((s,i)=>s+getBudget(i.id)-(getActual(i.id)||0),0):null):(ck==='income'?(catActual?catActual-catBudget:null):catBudget-catActual);
       const isOpen=expanded[cat.id]!==false;
       return React.createElement('div',{key:cat.id,className:'bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden'},
-        React.createElement('button',{className:'w-full '+ROW+' px-5 py-3.5 hover:bg-slate-50 transition-colors text-left text-sm',style:{borderLeft:`4px solid ${CAT_COLORS[cat.name]||'#94a3b8'}`},onClick:()=>toggle(cat.id)},
-          React.createElement('div',{className:'flex items-center gap-3 min-w-0'},
+        React.createElement('button',{className:'w-full '+ROW+' px-5 py-3.5 hover:bg-slate-50 transition-colors text-left text-sm',style:{borderLeft:`4px solid ${CAT_COLORS[cat.name]||'#94a3b8'}`},onClick:()=>setExpanded(e=>({...e,[cat.id]:e[cat.id]===false?true:false}))},
+          React.createElement('div',{className:'flex items-baseline gap-3 min-w-0'},
             React.createElement('span',{className:'font-bold text-slate-800 font-display text-base'},cat.name),
-            React.createElement(Badge,{color:'slate'},`${catItems.length}${cat.name==='Income'&&adhocForMonth.length>0?` +${adhocForMonth.length}`:''}`)
+            React.createElement(Badge,{color:'slate'},`${catItems.length}${adhocForMonth.length>0&&ck==='income'?` +${adhocForMonth.length}`:''}`),
+            React.createElement('span',{className:'text-xs text-slate-400 hidden sm:inline'},colWord[ck])
           ),
           React.createElement('span',{className:'text-right font-semibold text-slate-600'},gbp(catBudget)),
-          React.createElement('span',{className:'text-right font-semibold '+(cat.name!=='Income'&&catActual>catBudget?'text-red-600':'text-slate-800')},mid?gbp(catActual):''),
-          React.createElement('span',{className:'text-right hidden sm:block text-xs '+(cat.name==='Income'?'text-slate-400':(catBudget-catActual>=0?'text-emerald-600':'text-red-600'))},mid&&!(cat.name==='Income'&&catActual===0)?gbp(cat.name==='Income'?catActual-catBudget:catBudget-catActual):''),
+          React.createElement('span',{className:'text-right font-semibold '+(ck==='variable'&&targeted.length&&catLeft<0?'text-red-600':'text-slate-800')},mid?gbp(catActual):''),
+          React.createElement('span',{className:'text-right hidden sm:block text-xs '+(catLeft==null?'text-slate-300':(catLeft>=0?'text-emerald-600':'text-red-600'))},catLeft==null?'':(ck==='variable'?gbp(catLeft)+' left':(ck==='income'?gbp(catLeft):gbp(Math.abs(catLeft))+(catLeft>=0?' to go':' over')))),
           React.createElement('span',{className:'text-slate-400 text-xs text-right'},isOpen?'▲':'▼')
         ),
         isOpen&&React.createElement('div',{className:'divide-y divide-slate-50'},
           ...catItems.map(item=>{
-            const budget=getBudget(item.id),actual=getActual(item.id),isIncome=cat.name==='Income';
-            const left=actual!=null?(isIncome?actual-budget:budget-actual):null;
+            const budget=getBudget(item.id),actual=getActual(item.id),ik=kind(item);
+            const hasTarget=budget>0;
             const txs=txFor(item.id);const manual=getManual(item.id);
+            const st=fixedStatus(item);
             const isEditB=editBudgetKey===item.id,isEditN=editNameKey===item.id,isEditA=editActualKey===item.id,showTx=openTx===item.id;
+            const ov=mid&&monthBudgets.find(b=>b.month_id===mid&&b.item_id===item.id);
+            const overridden=ov&&Math.abs(parseFloat(ov.budget_amount)-parseFloat(item.budget_amount))>0.004;
+            const leftVal=ik==='variable'?(hasTarget&&actual!=null?budget-actual:null):(ik==='income'?null:null);
+            const actualCls=actual==null?'text-slate-300':(ik==='variable'&&hasTarget&&actual>budget?'text-red-600 font-semibold':(actual<0?'text-emerald-600 font-semibold':'text-slate-800 font-semibold'));
             return React.createElement('div',{key:item.id,className:'group'},
               React.createElement('div',{className:ROW+' px-5 py-2.5 hover:bg-slate-50/80'},
-                isEditN?React.createElement('input',{type:'text',className:'min-w-0 border border-slate-300 rounded-lg px-2 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-slate-200',value:editVal,onChange:e=>setEditVal(e.target.value),onKeyDown:e=>{if(e.key==='Enter')saveName(item.id);if(e.key==='Escape')setEditNameKey(null)},autoFocus:true}):React.createElement('div',{className:'flex items-center gap-1 min-w-0'},
+                isEditN?React.createElement('input',{type:'text',className:'min-w-0 border border-slate-300 rounded-lg px-2 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-slate-200',value:editVal,onChange:e=>setEditVal(e.target.value),onKeyDown:e=>{if(e.key==='Enter')saveName(item.id);if(e.key==='Escape')setEditNameKey(null)},autoFocus:true})
+                :React.createElement('div',{className:'flex items-center gap-1 min-w-0'},
                   editMode&&React.createElement('span',{className:'flex flex-col leading-none text-slate-300'},React.createElement('button',{onClick:()=>moveItem(item,-1),className:'hover:text-slate-700 text-[10px]',title:'Move up'},'▲'),React.createElement('button',{onClick:()=>moveItem(item,1),className:'hover:text-slate-700 text-[10px]',title:'Move down'},'▼')),
                   (editMode&&!item.is_locked)?React.createElement('div',{className:'text-sm text-slate-700 font-medium cursor-pointer hover:text-slate-900 hover:bg-slate-100 px-2 py-1 rounded truncate',title:'Click to rename',onClick:()=>{setEditNameKey(item.id);setEditVal(item.name);}},item.name):React.createElement('div',{className:'text-sm text-slate-700 font-medium px-2 py-1 rounded truncate'},item.name),
-                  (()=>{const ov=mid&&monthBudgets.find(b=>b.month_id===mid&&b.item_id===item.id);return ov&&Math.abs(parseFloat(ov.budget_amount)-parseFloat(item.budget_amount))>0.004?React.createElement('span',{title:'This month '+gbp2(ov.budget_amount)+' · standing '+gbp2(item.budget_amount),className:'text-[9px] text-ember-500'},'●'):null;})()
+                  overridden&&React.createElement('span',{title:'This month '+gbp2(ov.budget_amount)+' · standing '+gbp2(item.budget_amount),className:'text-[9px] text-ember-500'},'●'),
+                  editMode&&React.createElement('select',{value:item.category_id,onChange:e=>moveToCategory(item,parseInt(e.target.value,10)),title:'Move to another category',className:'ml-1 text-[10px] border border-slate-200 rounded px-1 py-0.5 text-slate-500 bg-white'},...categories.map(c=>React.createElement('option',{key:c.id,value:c.id},c.name)))
                 ),
                 mid
                   ?isEditB
@@ -613,8 +645,8 @@ function Budget({d,session}){
                         React.createElement('button',{onClick:()=>saveStanding(item.id),disabled:saving,title:'This month and every month from now on',className:'text-purple-600 hover:text-purple-700 text-xs font-semibold px-1.5'},'standing'),
                         React.createElement('button',{onClick:()=>setEditBudgetKey(null),className:'text-slate-400 text-xs px-1'},'✕')
                       )
-                    :React.createElement('div',{className:'text-right text-sm rounded-lg py-1 '+(editMode?'cursor-pointer hover:bg-purple-50 hover:text-purple-700':''),title:editMode?'Click to edit budget':'',onClick:()=>{if(!editMode)return;setEditBudgetKey(item.id);setEditVal(budget)}},React.createElement('span',{className:'font-semibold'},gbp2(budget)))
-                  :React.createElement('div',{className:'text-right text-sm text-slate-500'},gbp2(budget)),
+                    :React.createElement('div',{className:'text-right text-sm rounded-lg py-1 '+(editMode?'cursor-pointer hover:bg-purple-50 hover:text-purple-700':''),title:editMode?'Click to edit':(hasTarget?'':'No target set'),onClick:()=>{if(!editMode)return;setEditBudgetKey(item.id);setEditVal(budget)}},React.createElement('span',{className:hasTarget?'font-semibold':'text-slate-300'},hasTarget?gbp2(budget):'—'))
+                  :React.createElement('div',{className:'text-right text-sm text-slate-500'},hasTarget?gbp2(budget):'—'),
                 mid&&!isEditB&&(isEditA
                   ?React.createElement('div',{className:'col-span-2 flex items-center justify-end gap-1'},
                       React.createElement('input',{type:'number',step:'0.01',title:txs.length?'Manual amount added on top of the bank lines':'Manual amount',placeholder:txs.length?'+ manual':'amount',className:'w-20 border border-slate-300 rounded-lg px-2 py-1 text-sm text-right',value:editVal,onChange:e=>setEditVal(e.target.value),onKeyDown:e=>{if(e.key==='Enter')saveActual(item.id);if(e.key==='Escape')setEditActualKey(null)},autoFocus:true}),
@@ -623,16 +655,20 @@ function Budget({d,session}){
                     )
                   :React.createElement('div',{className:'text-right text-sm flex items-center justify-end gap-1'},
                       txs.length>0&&React.createElement('button',{onClick:()=>setOpenTx(showTx?null:item.id),title:txs.length+' bank line'+(txs.length===1?'':'s')+' — click to see them',className:'text-[10px] font-semibold px-1.5 py-0.5 rounded-full '+(showTx?'bg-navy-800 text-white':'bg-slate-100 text-slate-500 hover:bg-slate-200')},txs.length),
-                      React.createElement('span',{onClick:()=>{if(txs.length)setOpenTx(showTx?null:item.id);else if(editMode){setEditActualKey(item.id);setEditVal(manual||'');}},title:txs.length?'From bank lines'+(manual?' plus '+gbp2(manual)+' manual':''):(editMode?'Click to enter a cash amount':'Nothing from the bank yet'),className:((txs.length||editMode)?'cursor-pointer hover:bg-slate-100 ':'')+'rounded-lg py-1 '+(actual==null?'text-slate-300':(!isIncome&&actual>budget?'text-red-600 font-semibold':'text-slate-800 font-semibold'))},actual==null?'—':gbp2(actual))
+                      React.createElement('span',{onClick:()=>{if(txs.length)setOpenTx(showTx?null:item.id);else if(editMode){setEditActualKey(item.id);setEditVal(manual||'');}},title:txs.length?'From bank lines'+(manual?' plus '+gbp2(manual)+' manual':''):(editMode?'Click to enter a cash amount':'Nothing from the bank yet'),className:((txs.length||editMode)?'cursor-pointer hover:bg-slate-100 ':'')+'rounded-lg py-1 '+actualCls},actual==null?'—':(actual<0?'−'+gbp2(actual):gbp2(actual)))
                     )),
-                mid&&!isEditA&&React.createElement('div',{className:'text-right text-xs hidden sm:block '+(left==null?'text-slate-300':(left>=0?'text-emerald-600':'text-red-600'))},left==null?'':gbp(left)),
+                mid&&!isEditA&&React.createElement('div',{className:'text-right text-xs hidden sm:block'},
+                  ik==='fixed'?statusChip(st):
+                  ik==='variable'?(leftVal==null?React.createElement('span',{className:'text-slate-300'},''):React.createElement('span',{className:leftVal>=0?'text-emerald-600':'text-red-600'},gbp(leftVal)+' left')):
+                  ik==='commit'?(actual!=null&&budget>0?React.createElement('span',{className:actual>=budget-0.5?'text-emerald-600':'text-slate-400'},actual>=budget-0.5?'done':gbp(budget-actual)+' to go'):null):null
+                ),
                 React.createElement('div',{className:'text-right'},editMode&&!item.is_locked&&React.createElement('button',{onClick:()=>retireItem(item),className:'text-slate-300 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-opacity text-xs',title:'Retire this line'},'retire'))
               ),
               showTx&&React.createElement('div',{className:'bg-slate-50 border-t border-slate-100 px-5 py-2'},
                 ...txs.map(x=>React.createElement('div',{key:x.m.id,className:'flex items-center gap-3 text-xs text-slate-600 py-1'},
                   React.createElement('span',{className:'w-12 shrink-0 text-slate-400'},fmtD(x.tx.transaction_date)),
                   React.createElement('span',{className:'flex-1 truncate'},x.tx.description),
-                  React.createElement('span',{className:'font-medium text-slate-800'},gbp2(x.tx.amount)),
+                  React.createElement('span',{className:'font-medium '+(x.tx.amount>0&&ik!=='income'?'text-emerald-600':'text-slate-800')},(x.tx.amount>0&&ik!=='income'?'+':'')+gbp2(x.tx.amount)),
                   React.createElement('button',{onClick:()=>undoTx(x),disabled:busyUndo===x.m.id,className:'text-slate-400 hover:text-red-600'},busyUndo===x.m.id?'…':'undo')
                 )),
                 React.createElement('div',{className:'flex justify-between text-xs text-slate-400 pt-1'},
@@ -644,18 +680,15 @@ function Budget({d,session}){
           }),
           mid&&editMode&&(addingTo===cat.id?React.createElement('div',{className:'px-5 py-3 border-t border-slate-100 bg-slate-50 flex gap-2'},
             React.createElement('input',{type:'text',placeholder:'Line name',className:'flex-1 border border-slate-300 rounded-lg px-2 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-slate-200',value:newItemName,onChange:e=>setNewItemName(e.target.value),onKeyDown:e=>{if(e.key==='Enter')addItem(cat.id);if(e.key==='Escape')setAddingTo(null);},autoFocus:true}),
-            React.createElement('input',{type:'number',step:'0.01',placeholder:'Budget',className:'w-24 border border-slate-300 rounded-lg px-2 py-1.5 text-sm text-right focus:outline-none focus:ring-2 focus:ring-slate-200',value:newItemAmt,onChange:e=>setNewItemAmt(e.target.value),onKeyDown:e=>{if(e.key==='Enter')addItem(cat.id);if(e.key==='Escape')setAddingTo(null);}}),
+            React.createElement('input',{type:'number',step:'0.01',placeholder:ck==='variable'?'Target (optional)':'Expected',className:'w-32 border border-slate-300 rounded-lg px-2 py-1.5 text-sm text-right focus:outline-none focus:ring-2 focus:ring-slate-200',value:newItemAmt,onChange:e=>setNewItemAmt(e.target.value),onKeyDown:e=>{if(e.key==='Enter')addItem(cat.id);if(e.key==='Escape')setAddingTo(null);}}),
             React.createElement('button',{onClick:()=>addItem(cat.id),disabled:saving,className:'bg-slate-600 text-white px-3 py-1.5 rounded-lg text-sm font-medium hover:bg-slate-700'},'✓'),
             React.createElement('button',{onClick:()=>{setAddingTo(null);setNewItemName('');setNewItemAmt('');},className:'bg-slate-100 text-slate-500 px-3 py-1.5 rounded-lg text-sm'},'✕')
           ):React.createElement('div',{className:'px-5 py-3'},
             React.createElement('button',{onClick:()=>setAddingTo(cat.id),className:'text-xs font-semibold text-slate-600 hover:text-slate-700 bg-slate-50 hover:bg-slate-100 px-3 py-1.5 rounded-lg transition-colors'},`+ Add to ${cat.name}`)
           )),
-          cat.name==='Income'&&mid&&React.createElement(React.Fragment,null,
+          ck==='income'&&mid&&React.createElement(React.Fragment,null,
             ...adhocForMonth.map(entry=>React.createElement('div',{key:entry.id,className:ROW+' px-5 py-2.5 hover:bg-slate-50/80 group'},
-              React.createElement('div',{className:'min-w-0 text-sm text-emerald-700 font-medium flex items-center gap-1.5'},
-                React.createElement('span',{className:'text-xs text-emerald-500 font-bold bg-emerald-50 px-1.5 py-0.5 rounded'},'+ extra'),
-                entry.description
-              ),
+              React.createElement('div',{className:'min-w-0 text-sm text-emerald-700 font-medium flex items-center gap-1.5'},React.createElement('span',{className:'text-xs text-emerald-500 font-bold bg-emerald-50 px-1.5 py-0.5 rounded'},'+ extra'),entry.description),
               React.createElement('div',{className:'text-right text-sm font-semibold text-emerald-600'},gbp2(entry.amount)),
               React.createElement('div',{className:'text-right text-sm font-semibold text-emerald-600'},gbp2(entry.amount)),
               React.createElement('div',{className:'hidden sm:block'}),
@@ -1124,7 +1157,7 @@ function Banking({d,session}){
   const postDecision=async(m,body)=>{
     const res=await fetch('/api/ob-confirm',{method:'POST',headers:{Authorization:'Bearer '+session.access_token,'Content-Type':'application/json'},body:JSON.stringify({mappingId:m.id,...body})});
     const data=await res.json();if(!res.ok)throw new Error(data.error||'Update failed');
-    if(patchMappings)patchMappings(prev=>prev.map(x=>x.id===m.id?{...x,confirmed:body.confirmed!==undefined?body.confirmed:x.confirmed,ignored:body.ignored!==undefined?body.ignored:x.ignored,item_id:body.itemId!==undefined?body.itemId:x.item_id}:x));
+    if(patchMappings)patchMappings(prev=>prev.map(x=>x.id===m.id?{...x,confirmed:body.confirmed!==undefined?body.confirmed:x.confirmed,ignored:body.ignored!==undefined?body.ignored:x.ignored,item_id:body.itemId!==undefined?body.itemId:x.item_id,goal_id:body.goalId!==undefined?body.goalId:x.goal_id}:x));
   };
   const decide=async(m,body)=>{
     setBusyId(m.id);setError('');
@@ -1158,7 +1191,11 @@ function Banking({d,session}){
     }catch(err){setError(err.message);}
     finally{setBusyGroup(null);}
   };
-  const confirmMapping=m=>{const itemId=assign[m.id]!==undefined?assign[m.id]:m.item_id;if(!itemId){setError('Choose a budget line for "'+m.tx.description+'" before confirming.');return;}decide(m,{itemId,confirmed:true,ignored:false});};
+  const[goalFor,setGoalFor]=useState({});
+  const goalSelect=m=>React.createElement('select',{value:goalFor[m.id]!==undefined?(goalFor[m.id]||''):(m.goal_id||''),onChange:e=>setGoalFor({...goalFor,[m.id]:e.target.value?parseInt(e.target.value,10):null}),title:'Spent from a savings goal? Confirming then reduces that goal\'s saved figure.',className:'border border-slate-300 rounded-lg px-2 py-1.5 text-xs text-slate-500 bg-white'},
+    React.createElement('option',{value:''},'not from a goal'),
+    ...(d.goals||[]).filter(g=>g.is_active!==false).map(g=>React.createElement('option',{key:g.id,value:g.id},'from '+(g.emoji?g.emoji+' ':'')+g.name)));
+  const confirmMapping=m=>{const itemId=assign[m.id]!==undefined?assign[m.id]:m.item_id;if(!itemId){setError('Choose a budget line for "'+m.tx.description+'" before confirming.');return;}const goalId=goalFor[m.id]!==undefined?goalFor[m.id]:(m.goal_id||null);decide(m,{itemId,confirmed:true,ignored:false,goalId});};
   const skipMapping=m=>decide(m,{ignored:true,confirmed:false});
   const pendingMappings=mapsToUse.filter(m=>!m.confirmed&&!m.ignored);
   const confirmedTxns=mapsToUse.filter(m=>m.confirmed&&!m.ignored).map(m=>({...m,tx:txnsToUse.find(t=>t.id===m.transaction_id)})).filter(m=>m.tx);
@@ -1225,8 +1262,9 @@ function Banking({d,session}){
               ),
               React.createElement('p',{className:`font-bold ml-3 ${m.tx.amount>0?'text-emerald-700':'text-slate-800'}`},gbp2(m.tx.amount))
             ),
-            React.createElement('div',{className:'grid grid-cols-1 sm:grid-cols-[1fr_auto_auto] gap-2 items-center'},
+            React.createElement('div',{className:'grid grid-cols-1 sm:grid-cols-[1fr_auto_auto_auto] gap-2 items-center'},
               lineSelect(m),
+              m.tx.amount<0?goalSelect(m):React.createElement('span'),
               React.createElement('button',{onClick:()=>confirmMapping(m),disabled:busyId===m.id,className:'bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-emerald-700 border border-emerald-200 px-4 py-1.5 rounded-lg text-xs font-medium transition-colors'},busyId===m.id?'Saving…':'✓ Confirm'),
               React.createElement('button',{onClick:()=>skipMapping(m),disabled:busyId===m.id,className:'bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-600 border border-slate-300 px-4 py-1.5 rounded-lg text-xs font-medium transition-colors'},'Skip')
             ),
@@ -1306,7 +1344,17 @@ function Plan({d,session}){
     await sb.from('month_oneoffs').insert({month_id:selectedMonth.id,description:oneoffForm.description.trim(),amount:parseFloat(oneoffForm.amount)||0,goal_id:oneoffForm.goal_id?parseInt(oneoffForm.goal_id,10):null});
     await refresh();setSavingOneoff(false);setOneoffForm(null);
   };
-  const togglePaid=async o=>{await sb.from('month_oneoffs').update({paid:!o.paid}).eq('id',o.id);await refresh();};
+  // Paying a one-off that is linked to a goal spends that goal's savings, once; un-ticking gives it back.
+  const togglePaid=async o=>{
+    const paid=!o.paid;
+    await sb.from('month_oneoffs').update({paid}).eq('id',o.id);
+    if(o.goal_id){
+      const g=goals.find(x=>x.id===o.goal_id);const amt=parseFloat(o.amount)||0;
+      if(g&&paid&&!o.goal_applied){await sb.from('budget_goals').update({current_amount:Math.max(0,(parseFloat(g.current_amount)||0)-amt)}).eq('id',g.id);await sb.from('month_oneoffs').update({goal_applied:true}).eq('id',o.id);}
+      if(g&&!paid&&o.goal_applied){await sb.from('budget_goals').update({current_amount:(parseFloat(g.current_amount)||0)+amt}).eq('id',g.id);await sb.from('month_oneoffs').update({goal_applied:false}).eq('id',o.id);}
+    }
+    await refresh();
+  };
   const removeOneoff=async id=>{await sb.from('month_oneoffs').delete().eq('id',id);await refresh();};
   const checkIn=async()=>{
     if(!selectedMonth)return;if(isDemo){setError('The check-in needs a real sign-in.');return;}
@@ -1322,7 +1370,11 @@ function Plan({d,session}){
   const saveSavings=async()=>{
     const bal=parseFloat(savingsForm?.balance);if(!Number.isFinite(bal))return;setSavingSavings(true);
     const{error:e}=await sb.from('savings_snapshots').insert({balance:bal,as_of:savingsForm.as_of||toISO(new Date()),note:savingsForm.note?.trim()||null});
-    if(e)setError(e.message);await refresh();setSavingSavings(false);setSavingsForm(null);
+    if(e)setError(e.message);
+    // The emergency fund IS the savings pot: whatever is not earmarked for another goal.
+    const ef=goals.find(g=>g.is_active!==false&&/emergency/i.test(g.name));
+    if(ef){const others=goals.filter(g=>g.is_active!==false&&g.id!==ef.id).reduce((s,g)=>s+(parseFloat(g.current_amount)||0),0);await sb.from('budget_goals').update({current_amount:Math.max(0,Math.round((bal-others)*100)/100)}).eq('id',ef.id);}
+    await refresh();setSavingSavings(false);setSavingsForm(null);
   };
   const removeDebt=async id=>{if(!confirm('Remove this debt from the plan? (It is marked inactive, not deleted.)'))return;await sb.from('budget_debts').update({is_active:false}).eq('id',id);await refresh();};
   const mid=selectedMonth?.id;
@@ -1435,8 +1487,8 @@ function Plan({d,session}){
         latestSavings?React.createElement('div',{className:'grid grid-cols-2 sm:grid-cols-4 gap-4 mb-3'},
           React.createElement('div',null,React.createElement('p',{className:'text-xs text-slate-500'},'In the savings account'),React.createElement('p',{className:'text-xl font-bold text-slate-800'},gbp(latestSavings.balance)),React.createElement('p',{className:'text-xs text-slate-400'},'as of '+new Date(latestSavings.as_of+'T00:00:00').toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'}))),
           React.createElement('div',null,React.createElement('p',{className:'text-xs text-slate-500'},'Claimed by goals'),React.createElement('p',{className:'text-xl font-bold text-slate-800'},gbp(allocatedToGoals)),React.createElement('p',{className:'text-xs text-slate-400'},goals.filter(g=>g.is_active!==false).length+' active goal'+(goals.filter(g=>g.is_active!==false).length===1?'':'s'))),
-          React.createElement('div',{className:'col-span-2'},React.createElement('p',{className:'text-xs text-slate-500'},unallocated>=0?'Not yet assigned to a goal':'Goals claim more than you hold'),React.createElement('p',{className:`text-xl font-bold ${unallocated>=0?'text-emerald-700':'text-red-600'}`},gbp(Math.abs(unallocated))),React.createElement('p',{className:'text-xs text-slate-400'},unallocated>=0?'Spare cash the plan can allocate, or your buffer.':'Reduce a goal\'s saved figure, or the balance entered is out of date.'))
-        ):React.createElement('p',{className:'text-sm text-slate-500 mb-3'},'Enter the savings account balance once a month. The app compares it with what the goals say is saved, so the goal figures stay honest and spare cash is visible to the plan.'),
+          React.createElement('div',{className:'col-span-2'},React.createElement('p',{className:'text-xs text-slate-500'},unallocated>=0?'Not earmarked for a goal':'Goals claim more than you hold'),React.createElement('p',{className:`text-xl font-bold ${unallocated>=0?'text-emerald-700':'text-red-600'}`},gbp(Math.abs(unallocated))),React.createElement('p',{className:'text-xs text-slate-400'},unallocated>=0?'Spare cash the plan can allocate, or your buffer.':'Reduce a goal\'s saved figure, or the balance entered is out of date.'))
+        ):React.createElement('p',{className:'text-sm text-slate-500 mb-3'},'Enter the savings account balance once a month. The Emergency Fund goal is set to whatever is not earmarked for another goal, so the goal figures stay honest and spare cash is visible to the plan.'),
         savings.length>1&&React.createElement('p',{className:'text-xs text-slate-400 mb-3'},'Previous: '+savings.slice(1,4).map(x=>gbp(x.balance)+' ('+new Date(x.as_of+'T00:00:00').toLocaleDateString('en-GB',{day:'numeric',month:'short'})+')').join(' · ')),
         savingsForm?React.createElement('div',{className:'grid grid-cols-2 sm:grid-cols-4 gap-2 items-end bg-slate-50 border border-slate-200 rounded-lg p-3'},
           React.createElement('div',null,React.createElement('label',{className:'block text-xs text-slate-500 mb-1'},'Balance £'),React.createElement('input',{type:'number',step:'0.01',value:savingsForm.balance,onChange:e=>setSavingsForm({...savingsForm,balance:e.target.value}),autoFocus:true,className:'w-full border border-slate-300 rounded-lg px-2 py-1.5 text-sm'})),

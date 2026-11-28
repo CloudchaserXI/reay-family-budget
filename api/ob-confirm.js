@@ -15,6 +15,7 @@ export default async function handler(req, res) {
     const body = req.body || {};
     const mappingId = body.mappingId ?? body.mapping_id;
     const itemId = body.itemId !== undefined ? body.itemId : body.item_id;
+    const goalId = body.goalId !== undefined ? body.goalId : undefined;
     const { confirmed, ignored } = body;
     if (!mappingId) return res.status(400).json({ error: 'mappingId required' });
 
@@ -33,6 +34,7 @@ export default async function handler(req, res) {
       confirmed: confirmed !== undefined ? !!confirmed : !!mapping.confirmed,
       ignored: ignored !== undefined ? !!ignored : !!mapping.ignored,
       item_id: itemId !== undefined ? itemId : mapping.item_id,
+      goal_id: goalId !== undefined ? goalId : mapping.goal_id,
       updated_at: new Date().toISOString(),
     };
 
@@ -61,6 +63,20 @@ export default async function handler(req, res) {
     if (nowCounted && (!wasCounted || moved)) {
       await adjustActual(sb, mapping.month_id, next.item_id, amount);
       if (isIncome(next.item_id)) await syncIncomeBudget(sb, mapping.month_id, next.item_id, { knownIncome: true });
+    }
+
+    // Spent from a goal: a confirmed debit reduces that goal's saved figure once; undo or re-tag gives it back.
+    const shouldApply = nowCounted && next.goal_id && (parseFloat(tx.amount) || 0) < 0;
+    if (mapping.goal_applied && (!shouldApply || mapping.goal_id !== next.goal_id)) {
+      const { data: g } = await sb.from('budget_goals').select('current_amount').eq('id', mapping.goal_id).maybeSingle();
+      if (g) await sb.from('budget_goals').update({ current_amount: (parseFloat(g.current_amount) || 0) + amount }).eq('id', mapping.goal_id);
+      await sb.from('ob_transaction_mappings').update({ goal_applied: false }).eq('id', mappingId);
+      mapping.goal_applied = false;
+    }
+    if (shouldApply && !mapping.goal_applied) {
+      const { data: g } = await sb.from('budget_goals').select('current_amount').eq('id', next.goal_id).maybeSingle();
+      if (g) await sb.from('budget_goals').update({ current_amount: Math.max(0, (parseFloat(g.current_amount) || 0) - amount) }).eq('id', next.goal_id);
+      await sb.from('ob_transaction_mappings').update({ goal_applied: true }).eq('id', mappingId);
     }
 
     // Learn from the decision so the same payee never needs review again.

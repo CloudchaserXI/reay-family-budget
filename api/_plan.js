@@ -153,8 +153,18 @@ export async function gatherPlanInput(sb, monthId) {
     const today = new Date().toISOString().slice(0, 10);
     const days = (a, b) => Math.round((new Date(b + 'T00:00:00Z') - new Date(a + 'T00:00:00Z')) / 864e5) + 1;
     const oneOffRows = (oneoffs || []).filter((o) => o.month_id === m.id);
+    const kindOf = (cat) => { const n = (cat || '').toLowerCase(); return n === 'income' ? 'income' : n.startsWith('fixed') ? 'fixed' : (n.includes('saving') || n.includes('debt')) ? 'commit' : 'variable'; };
+    const sumK = (k, f) => money(lines.filter((l) => kindOf(l.category) === k).reduce((s, l) => s + (f(l) || 0), 0));
+    const fixedReview = lines.filter((l) => kindOf(l.category) === 'fixed').map((l) => {
+      if (l.actual === null || l.actual === 0) return { line: l.name, expected: l.budget, status: 'missing' };
+      if (l.budget > 0 && Math.abs(l.actual - l.budget) / l.budget > 0.05) return { line: l.name, expected: l.budget, paid: l.actual, status: 'changed' };
+      return null;
+    }).filter(Boolean);
+    const available = money(sumK('income', (l) => l.budget) + adhocRows.reduce((s, a) => s + (parseFloat(a.amount) || 0), 0) - sumK('fixed', (l) => l.budget) - sumK('commit', (l) => l.budget) - oneOffRows.filter((o) => !o.goal_id).reduce((s, o) => s + (parseFloat(o.amount) || 0), 0));
     return {
       label: m.month_label,
+      money_model: { fixed_expected: sumK('fixed', (l) => l.budget), fixed_paid: sumK('fixed', (l) => l.actual), savings_and_debt_planned: sumK('commit', (l) => l.budget), savings_and_debt_moved: sumK('commit', (l) => l.actual), available_for_day_to_day: available, day_to_day_spent: sumK('variable', (l) => l.actual), left: money(available - sumK('variable', (l) => l.actual)) },
+      fixed_lines_to_check: fixedReview,
       start_date: startIso,
       end_date: endIso,
       days_total: endIso ? days(startIso, endIso) : null,
@@ -193,7 +203,9 @@ const SYSTEM = `You are the monthly planner for the Reay family budget (a UK hou
 
 How their budget works:
 - Budget months run payday to payday: Charlie is paid on the 25th and Jarryd on the last working day of the month, so a month's income lands in its first week. Most direct debits also go out in that week.
-- Categories: Income, Fixed (mortgage, nursery, cars, utilities, subscriptions), Variable (food, travel, petrol, extras), Pets, Savings. "Goals Funding" in Savings is the pot that gets split across the savings goals. "Credit Card Payments" in Variable is money sent to the card; the card's own spending may also appear itemised, so flag any double counting you suspect.
+- Categories: Income; Fixed (direct debits: the budget figure is the EXPECTED amount, so the questions are "did it go out?" and "has it changed?", never over/under); Variable (day-to-day spend: a budget figure is an optional target, 0 means no target yet, and the real limit is money_model.available_for_day_to_day); Savings & debt (planned transfers: "Goals Funding" is the pot split across the goals, "Credit Card Payments" is money sent to the cards; the cards' own spending is not on this statement). Treat "fixed_lines_to_check" as questions for the household: a missing one may have been cancelled, a changed one may need its expected amount updated.
+- Variable targets are set only where a few months of history show a line worth controlling; do not propose targets for every line.
+- "Goals Funding" is net: money sent to savings minus money brought back in the month. Bringing money back to pay for a goal (holiday balance, renovation) is not overspending; the goal's saved figure drops instead. The Emergency Fund goal is the un-earmarked part of the savings balance.
 - Goals carry a priority: Must, Should, Could, Nice to have. In a tight month, Must stays fully funded and lower grades are scaled back.
 - Debts have a balance, an APR and a minimum payment. Paying down high-APR debt beats funding Could / Nice to have goals; Must goals (emergency fund) still get something.
 - One-offs are known irregular costs for the month (car service, holiday balance, a birthday). One paid from "this month income" comes off the money available before any allocation. One linked to a goal is paid from that goal's savings: it does not hit this month's income, but it shows the goal is being spent and may need topping up.

@@ -86,7 +86,7 @@ Groups of budget items.
 | Column | Type | Notes |
 |---|---|---|
 | id | serial PK | |
-| name | text | Income, Fixed, Variable, Pets, Savings |
+| name | text | Income, Fixed, Variable, Savings & debt (Pets exists but is empty and hidden) |
 | sort_order | int | Display order |
 | color | text | Hex colour for charts |
 
@@ -166,7 +166,7 @@ Both views use `COALESCE(month_budgets.budget_amount, budget_items.budget_amount
 
 - `ob_connections` — one row per user: `institution_id`, `status` (pending / connected / expired), `session_id`, `authorization_id`, `account_ids[]`, `consent_expiry`, `last_pull_at`. Legacy columns `access_token`, `refresh_token`, `requisition_id`, `token_expiry` are unused by Enable Banking.
 - `ob_transactions` — bank transactions from either source: `provider_transaction_id` (unique with `user_id`; CSV imports use `csv:` + a hash of account, date, amount, description and balance so re-imports dedupe), `account_id`, `transaction_date`, `description`, `amount` (debits negative), `currency`, `transaction_type` (Lloyds code such as DD, DEB, SO, BGC).
-- `ob_transaction_mappings` — one per transaction (unique on `transaction_id`): `item_id`, `month_id` (payday-to-payday month the transaction date falls in), `confidence`, `source` (`ai`, or `pending` when Claude was unavailable), `confirmed`, `ignored`. Confirmed, non-ignored mappings are what feed `month_actuals`; `ob-confirm` moves amounts between lines idempotently.
+- `ob_transaction_mappings` — one per transaction (unique on `transaction_id`): `item_id`, `goal_id` + `goal_applied` (spent from a goal; applied once on confirm), `month_id` (payday-to-payday month the transaction date falls in), `confidence`, `source` (`ai`, or `pending` when Claude was unavailable), `confirmed`, `ignored`. Confirmed, non-ignored mappings are what feed `month_actuals`; `ob-confirm` moves amounts between lines idempotently.
 
 #### `ob_descriptor_rules` (added 28 Nov 2026)
 Learned matching rules: `pattern` (unique; the description normalised by dropping tokens that contain digits, upper-casing, stripping punctuation), `example`, `action` (map / ignore), `item_id`, `source` (confirm / skip / ai), `hits`. Written by `ob-confirm` on every decision and by the categoriser for its own high-confidence matches; applied before Claude is asked.

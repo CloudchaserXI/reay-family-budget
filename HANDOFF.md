@@ -38,6 +38,15 @@ One job per tab; anything that duplicates another tab gets removed.
 | **History** | Closed months side by side. | None. | Works off actuals; will become useful from the second closed month. |
 | **Dashboard** | "Today" strip on top (day N of M, income so far, spent so far, left to spend with a per-day figure, month progress, chips for bank lines to review / plan status / one-offs due, each a link to the right tab), then the plan charts Jarryd likes. | None. | Strip added 28 Nov. |
 
+**Money model (settled 28 Nov, late):** three kinds of outgoing line, told apart by category name (`categoryKind()` in the page, `kindOf()` in `api/_plan.js`):
+- **Fixed** = direct debits. The figure is *expected*, not a budget. Status per line: paid (within 5%), changed (shows the difference), not yet, missing (after day 12 or once the month has ended). The Budget page lists missing/changed lines at the top with one-click "set expected to £x" and "cancelled · retire"; the plan input carries them as `fixed_lines_to_check`.
+- **Variable** = day-to-day. A figure is an optional *target*; 0 means none, shown as "—" with no red. The real limit is **available for day-to-day = income − fixed expected − max(planned, sent) for Savings & debt + money brought back from savings − one-offs from income**. Budget summary and Dashboard strip both use `computeMonth()`.
+- **Savings & debt** (category renamed from Savings; Credit Card Payments moved in) = planned transfers the Plan decides. The Goals Funding line is **net**: debits (sent to savings) add, credits (brought back) subtract, so "sent £2,000, took £500 back" is £1,500 saved and the £500 spent does not read as overspend. Transfers between the family's own accounts (C REAY, CHARLIE REAY, JG REAY) map there in both directions by rule; they are never income and never skipped.
+- **Actuals are signed**: on a spending line a credit (refund) reduces the figure; on Income lines credits add. `recomputeActual()` applies this; the database was rebuilt.
+- **Goal spend**: a bank line can be tagged "from goal X" in the Banking review (debits only); confirming reduces that goal's saved figure once, undo gives it back (`ob_transaction_mappings.goal_id`, `goal_applied`). A one-off linked to a goal does the same when ticked paid (`month_oneoffs.goal_applied`). Something bought for a goal on a credit card: enter it as a one-off linked to the goal and tick it paid; the card payment itself stays a lump on Credit Card Payments.
+- **Emergency Fund = the un-earmarked savings pot.** Entering a savings balance sets the Emergency Fund goal's saved figure to balance − other goals' saved.
+- **Category restructure 28 Nov:** Pets dissolved (Vet Success, Pet Insurance → Fixed; Leia Food, Leia Groom, Doggy Day Care, Leia Misc → Variable); Cleaning Products, Buy Now Pay Later, Car Parking → Variable; Credit Card Payments → Savings & debt. Duplicates merged: Transfer to Savings → Goals Funding, Investments → Mav Investment, Service Plan → Car Service Plan (expected set to £77.76, two EMAC debits a month). Empty categories are hidden unless in Edit plan. Lines can be moved between categories in Edit plan.
+
 **Actuals model (changed 28 Nov):** `month_actuals.actual_amount` = sum of confirmed, non-ignored bank lines for the month and line + `manual_amount`. It is recomputed from the mappings on every decision (`recomputeActual()`), never incremented, so undo, re-import and manual edits cannot drift. The Budget tab edits only `manual_amount`. All 28 existing actuals were rebuilt from the mappings on 28 Nov.
 
 **Months are created automatically:** a statement import creates budget months forward as far as its newest line (`ensureMonthsThrough()`, same payday rule and budget carry-forward as "+ Add month"), so a January export no longer needs a button press first.
@@ -55,8 +64,8 @@ One job per tab; anything that duplicates another tab gets removed.
 ## 0c. What is left, in order (28 Nov 2026, late evening)
 
 **Jarryd, not Claude:**
-1. Finish the Banking review of the November/December import (income rows first: SALARIES = Charlie, REAY J = Jarryd; Skip transfers between your own accounts). Every decision becomes a rule.
-2. Plan tab: enter the two Halifax cards under Debts (balance, APR, minimum), December's one-offs, the savings balance; press Generate; edit; Confirm. First real plan.
+1. ~~Finish the Banking review~~ done 28 Nov (277 confirmed). **Re-export the Lloyds CSV to 30 Nov**: the first export stopped at 27 Nov, so the 30 Nov salary transfer (£5,050) and anything else scheduled for Monday are not in yet. Import, confirm the salary as Jarryd.
+2. Plan tab (still empty as of 28 Nov evening): enter the two Halifax cards under Debts (balance, APR, minimum), December's one-offs (link holiday/renovation items to their goals), the savings balance; press Generate; edit; Confirm. First real plan.
 3. Enable Banking: sign up, create the app (Restricted Production), download the private key, note the Application ID, register the redirect URL, add the three env vars in Vercel, redeploy, connect Lloyds from the Banking tab. Steps in section 3 and OPEN_BANKING_SETUP.md.
 4. Tidy the budget lines in Edit plan on the Budget tab (reorder, retire what is dead, fix Doggy Day Care, decide Charlie Hair's category).
 
@@ -92,7 +101,7 @@ Expect `200`. Open it in the browser pane and you should see the Reay Family log
 | Login (Supabase Auth email/password) | Working. Demo mode button also present. |
 | Dashboard, Budget (enter actuals per month), History, Goals, Privacy page | Deployed; page renders with no console errors; module script parses cleanly. Not clicked through while logged in during the review (Claude has no password). |
 | AI Savings Suggestion panel (`/api/ai-savings`) | **Working live.** `ANTHROPIC_API_KEY` is set in Vercel (confirmed by a real round-trip). Uses `claude-haiku-4-5-20251001`. |
-| PWA: manifest, icons, service worker | Working. Service worker is cache-first for the app shell, so **every change to `index.html` needs a `CACHE_NAME` bump in `sw.js`** (now `reay-budget-v33`). |
+| PWA: manifest, icons, service worker | Working. Service worker is cache-first for the app shell, so **every change to `index.html` needs a `CACHE_NAME` bump in `sw.js`** (now `reay-budget-v35`). |
 | Database | 5 categories, 45 active budget lines, 4 goals, 2 months (**November 2026** `start_date 2026-10-23` = baseline; **December 2026** `start_date 2026-11-25` = first live month; the three empty test months and their 120 overrides were deleted on 28 Nov), **0 actuals entered**. Bank tables exist and are empty; `ob_transaction_mappings` gained `month_id` and a unique key on `transaction_id` by migration. |
 
 ### Built, awaiting first real run
