@@ -1,8 +1,8 @@
 # Open Banking Setup — Enable Banking
 
-The open banking integration uses **Enable Banking** (https://enablebanking.com). We moved to it because GoCardless Bank Account Data (formerly Nordigen) **closed to new signups in 2025**, and the earlier TrueLayer attempt only ever gave sandbox access. Enable Banking has open, self-serve signup, a free tier for personal use, and covers 2,500+ UK & EU banks — including **Halifax** (and the rest of Lloyds Banking Group).
+The open banking integration uses **Enable Banking** (https://enablebanking.com). We moved to it because GoCardless Bank Account Data (formerly Nordigen) **closed to new signups in 2025**, and the earlier TrueLayer attempt only ever gave sandbox access. Enable Banking has open, self-serve signup, a free tier for personal use, and covers 2,500+ UK & EU banks — including **Lloyds** (and the rest of Lloyds Banking Group).
 
-This file is the part left for *you*: create a free Enable Banking application, add a few environment variables in Vercel, redeploy, and connect Halifax.
+This file is the part left for *you*: create a free Enable Banking application, add a few environment variables in Vercel, redeploy, and connect Lloyds.
 
 ---
 
@@ -41,7 +41,7 @@ Enable Banking doesn't use a simple API key. Your app authenticates by signing a
    ```
    https://reay-family-budget.vercel.app/api/ob-callback
    ```
-4. If you picked Restricted Production, add **your Halifax account** to the app's allowed/whitelisted accounts (the consent screen later confirms it).
+4. If you picked Restricted Production, add **your Lloyds account** to the app's allowed/whitelisted accounts (the consent screen later confirms it).
 
 > If anything in the control panel is labelled differently, the things you must walk away with are: the **Application ID**, the **private key file**, the **redirect URL registered**, and (for live data) your **own account whitelisted**.
 
@@ -75,11 +75,11 @@ Environment variables only apply to **new** deployments. Either:
 
 ---
 
-## Step 4 — Connect Halifax
+## Step 4 — Connect Lloyds
 
 1. Open the app → **Banking** tab → **Connect Bank**.
-2. Pick **Halifax** from the dropdown.
-3. Click **Connect Bank** → you'll be sent to Halifax's secure login to approve **read-only** access.
+2. Pick **Lloyds** from the dropdown.
+3. Click **Connect Bank** → you'll be sent to Lloyds's secure login to approve **read-only** access.
 4. You should land back on the app with **✓ Bank connected**.
 5. Pull transactions (the daily 6am cron does this automatically, or trigger it now):
    ```

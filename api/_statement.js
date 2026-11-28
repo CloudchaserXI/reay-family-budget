@@ -1,5 +1,5 @@
 // Parses a bank statement CSV export into transaction rows. Written for the
-// Halifax / Lloyds Banking Group export (Transaction Date, Transaction Type,
+// Lloyds Banking Group export (Lloyds, Halifax, Bank of Scotland share it) (Transaction Date, Transaction Type,
 // Sort Code, Account Number, Transaction Description, Debit Amount, Credit
 // Amount, Balance) but tolerant of column order, a single signed Amount column,
 // and the common UK date formats. No dependencies; importable from tests.

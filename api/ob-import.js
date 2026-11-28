@@ -2,7 +2,7 @@ import { createSupabase, verifyUser, monthIdFor } from './_enablebanking.js';
 import { parseStatementCsv } from './_statement.js';
 import { categoriseTransactions } from './_categorise.js';
 
-// Imports a bank statement CSV (Halifax export) for the signed-in user:
+// Imports a bank statement CSV (Lloyds Banking Group export: Lloyds, Halifax, Bank of Scotland) for the signed-in user:
 // parse → drop lines before the chosen cut-off or before the first budget
 // month → insert new transactions (known ones are skipped, so overlapping
 // exports are safe) → categorise anything from this file that has no mapping yet.

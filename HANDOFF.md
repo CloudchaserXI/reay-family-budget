@@ -8,7 +8,7 @@
 
 ## 0. Where we are, where we need to get to
 
-**Where we are.** A working, deployed budget app that is about to get its first real data. Login, dashboard, budget entry, history, goals and the AI savings suggestion all work on the live site. On 28 Nov 2026 a **Halifax statement (CSV) import** was built into the Banking tab: parse the export, skip known lines, match each transaction to a budget line with Claude, apply clear matches to actuals, queue the rest for Confirm/Skip. **November 2026 (23 Oct to 24 Nov) is the baseline month and December 2026 (from the 25 Nov payday) the first month lived in the app.** Everything is pushed and live; the import has not yet run against a real Halifax export.
+**Where we are.** A working, deployed budget app that is about to get its first real data. Login, dashboard, budget entry, history, goals and the AI savings suggestion all work on the live site. On 28 Nov 2026 a **Lloyds statement (CSV) import** was built into the Banking tab: parse the export, skip known lines, match each transaction to a budget line with Claude, apply clear matches to actuals, queue the rest for Confirm/Skip. **November 2026 (23 Oct to 24 Nov) is the baseline month and December 2026 (from the 25 Nov payday) the first month lived in the app.** Everything is pushed and live; the import has not yet run against a real Lloyds export.
 
 The stored budget plan has drifted from the April seed and, as stored, runs about £4,977 a month in deficit, so the lines need a tidy-up before the numbers mean anything.
 
@@ -17,7 +17,7 @@ The stored budget plan has drifted from the April seed and, as stored, runs abou
 **Timeline agreed 28 Nov 2026.** December 2026 is a deliberate stress test: salaries arrive early, Christmas spending is high, nothing is typical. Expect to tweak the matching, the plan brief and the budget lines through December in conversation with Jarryd; routine, full use starts with the January 2027 month, which begins on the 25 Dec 2026 payday (a Friday).
 
 **Where we need to get to**, in order:
-1. First real import: export a Halifax CSV for the dates the Banking tab shows (23 Oct 2026 to today), import, review the matches, fix whatever the real data shows. Then make it a weekly habit and a monthly sit-down (section 7, Monthly workflow).
+1. First real import: export a Lloyds CSV for the dates the Banking tab shows (23 Oct 2026 to today), import, review the matches, fix whatever the real data shows. Then make it a weekly habit and a monthly sit-down (section 7, Monthly workflow).
 2. A budget that matches reality: lines agreed with Jarryd, test months removed, actuals flowing.
 3. Budget lines editable in the app, so debit-order changes from the Home project land without SQL.
 4. Descriptor → line rules so repeat payees never need review.
@@ -28,6 +28,7 @@ The stored budget plan has drifted from the April seed and, as stored, runs abou
 ## 1. Read this first (one minute)
 
 - **What it is:** a family budget app. One `index.html` (React 18 via ESM CDN, no build step) + a handful of Vercel serverless functions in `api/` + a Supabase Postgres database. Live at **https://reay-family-budget.vercel.app**. Installable as a phone app ("Maverick").
+- **Banks (28 Nov 2026):** current account at **Lloyds** (the statement exports come from there); two **Halifax credit cards** (Clarity and a standard card), tracked as debts in the Plan tab. Account numbers are deliberately not recorded anywhere in this repo.
 - **Who uses it:** Jarryd (reay11@gmail.com) and Charlie (charliesbrown213@gmail.com). Row-level security allows only those two emails.
 - **How it deploys:** push to `master` on GitHub (`CloudchaserXI/reay-family-budget`) and Vercel auto-deploys. There is no CI, no tests, no build.
 - **Where the day-to-day data comes from:** Jarryd runs a Claude Desktop project called **Home** that reads `DESKTOP_CONTEXT.md` live from this folder. Debit orders and utility changes get worked out there and brought here to load into the database. Keep that file current (see `CLAUDE.md`).
@@ -57,7 +58,7 @@ Expect `200`. Open it in the browser pane and you should see the Reay Family log
 ### Built, awaiting first real run
 | Area | Status |
 |---|---|
-| Statement import (`/api/ob-import`, Banking tab) | Parser unit-tested on a Halifax-format sample (quoted fields, debit/credit columns, duplicate lines, bad rows, single-amount variant). Deployed 28 Nov 2026: live page serves the import card, the route answers 401 without a token. **Not yet exercised with a real export.** |
+| Statement import (`/api/ob-import`, Banking tab) | Parser unit-tested on a Lloyds-format sample (quoted fields, debit/credit columns, duplicate lines, bad rows, single-amount variant). Deployed 28 Nov 2026: live page serves the import card, the route answers 401 without a token. **Not yet exercised with a real export.** |
 | Categoriser (`api/_categorise.js`) | Shared by import and the parked API pull. `claude-opus-5-5`, low effort, server-side fallbacks, auto-confirm at ≥ 0.9. Falls back to null mappings (source `pending`) when Claude is unavailable so rows still appear for manual review. Untested live. |
 | Review flow (`/api/ob-confirm`) | Rewritten; the page now sends `mappingId` (it used to send `mapping_id`, which the route never read, so Confirm/Skip had never worked). Per-row budget-line picker added; "undo" on confirmed rows. Untested live. |
 
@@ -69,7 +70,7 @@ Expect `200`. Open it in the browser pane and you should see the Reay Family log
 ### Not working / parked
 | Area | Status |
 |---|---|
-| Open banking (Enable Banking → Halifax) | Parked by decision. Env vars not set; `/api/ob-institutions` returns "Missing Enable Banking config". Panel in the Banking tab is collapsed and labelled parked. |
+| Open banking (Enable Banking → Lloyds) | Parked by decision. Env vars not set; `/api/ob-institutions` returns "Missing Enable Banking config". Panel in the Banking tab is collapsed and labelled parked. |
 | AI monthly review | Not built. |
 | Add/edit budget lines in the UI | Not built. Lines are changed directly in the database (Supabase MCP). |
 
@@ -90,7 +91,7 @@ Expect `200`. Open it in the browser pane and you should see the Reay Family log
 
 1. ~~Rotate the Supabase database password~~ **Done 28 Nov 2026.** (The old password had been committed in `api/migrate-lock-items.js`, since deleted; the repo is public, so the old value is burned and the reset was the fix.)
 2. ~~Push `master`~~ **Done 28 Nov 2026**, deployed and verified live.
-3. **Export a Halifax CSV** from online banking for the dates the Banking tab lists (23 Oct 2026 to today), import it, and review the matches with Claude watching the result.
+3. **Export a Lloyds CSV** from online banking for the dates the Banking tab lists (23 Oct 2026 to today), import it, and review the matches with Claude watching the result.
 4. ~~Delete the three empty test months~~ **Done 28 Nov 2026** (Nov 2025, May 2026, June 2026 and 120 override rows; no actuals existed). History now starts at November 2026.
 5. **Decide on the budget data** (section 6). That is a household decision, not a code fix.
 6. `.claude/settings.local.json` still lists two stale `E:`-path PowerShell permissions. Harmless; Claude is not allowed to edit permission files, so delete those two lines yourself if they bother you.
@@ -107,7 +108,7 @@ All syntax-checked; the page module and every `api/*.js` file parse. Nothing tha
 | `index.html` → `toISO()` | Builds the date from local year/month/day instead of `toISOString()`. | `toISOString()` converts to UTC first; in British Summer Time a local midnight became the previous day. June 2026 had been stored with `month_date = 2026-05-31`. **The bad row was corrected in the database.** |
 | `index.html` → `Banking` | Rewritten around statement import: import card (file picker + "ignore before" date, defaulting to the latest month's payday), results summary, review list with a per-row budget-line picker, Confirm/Skip/undo wired to `mappingId`, open-banking panel collapsed and marked parked, bank list fetched only when that panel opens. Summary table shows the effective budget (override or master) for lines with actuals. | Confirm/Skip had never worked (field-name mismatch); unmapped rows had no way to be assigned; the tab assumed a bank connection existed. |
 | `sw.js` | `CACHE_NAME` v14 → v16. | Required for `index.html` changes to reach installed PWAs. |
-| `api/_statement.js` | **New.** CSV tokenizer + Halifax statement parser (column detection, UK dates, debit/credit or single amount, stable dedupe ids). Pure, no dependencies. | Importable from tests; keeps parsing out of the route. |
+| `api/_statement.js` | **New.** CSV tokenizer + Lloyds statement parser (column detection, UK dates, debit/credit or single amount, stable dedupe ids). Pure, no dependencies. | Importable from tests; keeps parsing out of the route. |
 | `api/_categorise.js` | **New.** Shared categoriser (was inline in `ob-categorise.js`). Batches of 20, `claude-opus-5-5` at low effort with `fallbacks: "default"`, validates ids, picks the budget month per transaction date, writes mappings, adds auto-confirmed amounts to actuals once, degrades to `pending` null mappings if Claude fails. | One implementation for CSV import and API pull. |
 | `api/ob-import.js` | **New.** Verified-user POST: parse → cut-off/month filter → insert new rows (`ignoreDuplicates`) → categorise every row from the file that still lacks a mapping → return counts and warnings. | The chosen route for actuals. |
 | `api/_enablebanking.js` | Helpers `verifyUser` (real JWT verification), `adjustActual`, `monthIdFor` (returns null before the first month). `appUrl()` no longer uses `VERCEL_URL`. | Forged tokens could act as any user; `VERCEL_URL` is behind Vercel Authentication and never matches the registered redirect. |
@@ -130,7 +131,7 @@ Still unverified by design: `api/ob-auth-url.js` and `api/ob-callback.js` (parke
 Each item has a "done when" so the next session can pick one and finish it.
 
 **P0 — first real data (this week)**
-- [ ] **First real import.** Jarryd exports a Halifax CSV; import in the Banking tab. Done when: the summary shows the expected counts, rows appear under review with sensible descriptions and dates, a second import of the same file adds 0 new rows, and confirming a row moves its amount into the Budget page for December. Check the Vercel function log for `ob-import` if anything looks off: the real Halifax column names and date format are the most likely surprise.
+- [ ] **First real import.** Jarryd exports a Lloyds CSV; import in the Banking tab. Done when: the summary shows the expected counts, rows appear under review with sensible descriptions and dates, a second import of the same file adds 0 new rows, and confirming a row moves its amount into the Budget page for December. Check the Vercel function log for `ob-import` if anything looks off: the real Lloyds column names and date format are the most likely surprise.
 
 **P1 — make the budget usable day to day**
 - [ ] **Clean the budget lines** with Jarryd (section 6). Done when: category totals are agreed, the plan is not in deficit, and `DESKTOP_CONTEXT.md` matches the DB.
@@ -163,7 +164,7 @@ Totals from `budget_items` (master amounts, before any per-month override):
 | **Surplus** | **−£4,977.13** |
 
 Things in the data that look like mistakes or need a decision (raise with Jarryd, do not "fix" silently):
-- `Credit Card Payments` £3,500 under Variable almost certainly double counts card spending that is also itemised (Food, Travel, Petrol…). Either it is the only spend line, or it should go. This matters for the import too: a card payment on the Halifax statement should probably be Skipped if the card's own spending is what gets itemised.
+- `Credit Card Payments` £3,500 under Variable almost certainly double counts card spending that is also itemised (Food, Travel, Petrol…). Either it is the only spend line, or it should go. This matters for the import too: a card payment on the Lloyds statement should probably be Skipped if the card's own spending is what gets itemised.
 - `Doggy Day Care` (Pets) is £128.30, identical to `Charlie Hair`, which looks like a copy-paste. The April seed had Doggy Day Care at £100.
 - `Charlie Hair` sits under Variable; the April docs had it under Pets. `Insurance` (Pets, £35) and `Vet Success` were under Fixed in April.
 - `Goals Funding` is now £2,000 (was £400) and `Savings Transfer` £800 is gone; `Mav Investment` £100 is new.
@@ -198,7 +199,7 @@ Things in the data that look like mistakes or need a decision (raise with Jarryd
 
 - **The budget month runs payday to payday.** Charlie is paid on the 25th; Jarryd gets his payslip on the 27th/28th and is paid on the last day of the month. The month called "December" therefore runs from the 25 Nov payday to 24 Dec, and most of the month's direct debits go out in its first week. When the 25th falls on a weekend the month starts on the Friday before (assumed: banks pay early; confirm on the first weekend payday).
 - **Salaries are not typed in.** Both land in the first week of the budget month (25th and month-end) and arrive through the statement import as credits, where they match the `Charlie` and `Jarryd` income lines. The payslip is only for checking the amount. Bonuses and other one-offs go in as ad-hoc income.
-- **The monthly sit-down is on or just after the 1st**, once Jarryd's pay has landed: export a Halifax CSV from the previous cut-off to today, import it, confirm the pending matches, add the month's one-offs in the Plan tab, press Generate, edit, confirm. Weekly imports in between keep the picture current; "How are we doing?" on the Plan tab gives a read at any point.
+- **The monthly sit-down is on or just after the 1st**, once Jarryd's pay has landed: export a Lloyds CSV from the previous cut-off to today, import it, confirm the pending matches, add the month's one-offs in the Plan tab, press Generate, edit, confirm. Weekly imports in between keep the picture current; "How are we doing?" on the Plan tab gives a read at any point.
 - **Salary varies:** once a credit is confirmed against an Income line, `syncIncomeBudget()` sets that month's budget for the line to the actual total, so the month's plan uses real pay. It never lowers the figure to zero.
 - **First import:** the Banking tab lists the date range to export for every month that still needs data and defaults the cut-off to the first of them (23 Oct 2026 the first time, covering November 2026 as a baseline month plus December so far).
 
@@ -213,7 +214,7 @@ Things in the data that look like mistakes or need a decision (raise with Jarryd
 ## 8. Verification checklist before you say something works
 
 - `node --check` every `api/*.js` you touched, and the page module (extract everything between `<script type="module">` and `</script>` to a `.mjs` and check it).
-- Parser changes: run a Halifax-shaped sample through `parseStatementCsv` and check row count, signs, dedupe ids and the error list.
+- Parser changes: run a Lloyds-shaped sample through `parseStatementCsv` and check row count, signs, dedupe ids and the error list.
 - If `index.html` changed: bump `sw.js` `CACHE_NAME`.
 - After push: `curl` the live URL for 200, then open it in the browser pane and read the console.
 - For API routes: hit them with `curl` and check the JSON error shape, not just the status.
