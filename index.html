@@ -16,6 +16,13 @@
 
   <!-- Theme colour (Android chrome bar + Windows taskbar) -->
   <meta name="theme-color" content="#0B1726">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Barlow+Condensed:wght@600;700&display=swap" rel="stylesheet">
+  <script>
+    // Dark mode: saved choice wins, otherwise follow the device.
+    (function(){try{var t=localStorage.getItem('theme');var d=t?t==='dark':window.matchMedia('(prefers-color-scheme: dark)').matches;if(d)document.documentElement.classList.add('dark');}catch(e){}})();
+  </script>
 
   <!-- Favicon -->
   <link rel="icon" type="image/png" sizes="32x32" href="/icons/icon-32.png">
@@ -24,7 +31,14 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <script>
     tailwind.config = {
-      theme: { extend: { colors: { navy: { 50:'#EEF2FB',100:'#D4DFF5',200:'#A9BFEB',300:'#7E9FE0',400:'#537FD6',500:'#2563EB',600:'#1D50C0',700:'#153C90',800:'#1B3A6B',900:'#0F2347' } } } }
+      darkMode: 'class',
+      theme: { extend: {
+        fontFamily: { sans: ['Barlow','-apple-system','Segoe UI','Roboto','sans-serif'], display: ['Barlow Condensed','Barlow','sans-serif'] },
+        colors: {
+          navy: { 50:'#EEF3FA',100:'#DCE6F3',200:'#B6CAE4',300:'#8AA8CF',400:'#5B82B4',500:'#35609A',600:'#234A7F',700:'#163B66',800:'#0F2A4A',900:'#0B1726' },
+          ember: { 300:'#FFB36E',400:'#FF9B4A',500:'#F5862B',600:'#D96E17',700:'#B4570E' }
+        }
+      } }
     }
   </script>
   <script type="importmap">
@@ -40,11 +54,65 @@
   </script>
   <style>
     *{box-sizing:border-box}
-    body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif}
+    :root{--bg:#F3F5F9;--grid:rgba(15,42,74,.045)}
+    html.dark{--bg:#0B1726;--grid:rgba(140,170,210,.06);color-scheme:dark}
+    body{font-family:'Barlow',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-variant-numeric:tabular-nums;
+      background-color:var(--bg)!important;
+      background-image:linear-gradient(var(--grid) 1px,transparent 1px),linear-gradient(90deg,var(--grid) 1px,transparent 1px);
+      background-size:32px 32px;background-attachment:fixed}
+    h1,h2,h3,.font-display{font-family:'Barlow Condensed','Barlow',sans-serif;letter-spacing:.01em}
+    h2{font-size:1.5rem}
+    nav{box-shadow:inset 0 -2px 0 #F5862B,0 10px 30px -12px rgba(0,0,0,.45)!important}
+    .rounded-2xl.border,.rounded-xl.border,.rounded-lg.border{box-shadow:0 1px 2px rgba(15,23,42,.04)}
     @keyframes spin{to{transform:rotate(360deg)}}
     .spin{animation:spin .8s linear infinite}
     @keyframes fadeIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
     .fade-in{animation:fadeIn .3s ease}
+    input[type=number]{font-variant-numeric:tabular-nums}
+
+    /* ---- Dark mode: remap the utility classes the app is built from ---- */
+    .dark body{color:#E8EEF8}
+    .dark .bg-white{background-color:#111E33}
+    .dark .bg-slate-50{background-color:#0F1A2B}
+    .dark .bg-slate-100{background-color:#16243B}
+    .dark .bg-slate-200{background-color:#1E2F4A}
+    .dark .bg-navy-50{background-color:#0F2238}
+    .dark .bg-navy-800{background-color:#0F2A4A}
+    .dark .bg-navy-900{background-color:#0B1726}
+    .dark .hover\:bg-slate-50:hover,.dark .hover\:bg-slate-50\/80:hover{background-color:rgba(255,255,255,.04)}
+    .dark .hover\:bg-slate-100:hover{background-color:rgba(255,255,255,.07)}
+    .dark .hover\:bg-slate-200:hover{background-color:rgba(255,255,255,.1)}
+    .dark .hover\:bg-navy-900:hover{background-color:#163B66}
+    .dark .bg-emerald-50{background-color:rgba(16,185,129,.12)} .dark .hover\:bg-emerald-100:hover{background-color:rgba(16,185,129,.22)}
+    .dark .bg-blue-50{background-color:rgba(59,130,246,.12)}
+    .dark .bg-amber-50{background-color:rgba(245,158,11,.14)} .dark .bg-amber-100{background-color:rgba(245,158,11,.22)}
+    .dark .bg-red-50{background-color:rgba(239,68,68,.14)} .dark .hover\:bg-red-100:hover{background-color:rgba(239,68,68,.22)}
+    .dark .bg-purple-50{background-color:rgba(139,92,246,.14)} .dark .hover\:bg-purple-50:hover{background-color:rgba(139,92,246,.18)}
+    .dark .text-slate-800,.dark .text-slate-900{color:#E8EEF8} .dark .text-slate-700{color:#D6DFEC} .dark .text-slate-600{color:#B8C4D6}
+    .dark .text-slate-500{color:#93A3BA} .dark .text-slate-400{color:#7686A0} .dark .text-slate-300{color:#55657F}
+    .dark .hover\:text-slate-900:hover,.dark .hover\:text-slate-800:hover,.dark .hover\:text-slate-700:hover,.dark .hover\:text-slate-600:hover{color:#FFFFFF}
+    .dark .text-navy-800,.dark .text-navy-700{color:#9CC0FF}
+    .dark .text-emerald-800,.dark .text-emerald-700,.dark .text-emerald-600{color:#5EE2A8} .dark .text-emerald-500{color:#3DDC97}
+    .dark .text-red-700,.dark .text-red-600{color:#FF7B7B} .dark .text-red-400{color:#F08080} .dark .hover\:text-red-600:hover,.dark .hover\:text-red-500:hover{color:#FF9B9B}
+    .dark .text-amber-800,.dark .text-amber-700,.dark .text-amber-600{color:#F2C14E}
+    .dark .text-purple-700,.dark .text-purple-600{color:#C4A9FF} .dark .hover\:text-purple-700:hover{color:#D9C8FF}
+    .dark .text-blue-800,.dark .text-blue-700,.dark .text-blue-600{color:#9CC0FF}
+    .dark .border-slate-100{border-color:#1A2A44} .dark .border-slate-200,.dark .border-slate-200\/60{border-color:#223556} .dark .border-slate-300{border-color:#2C4368}
+    .dark .hover\:border-slate-300:hover{border-color:#3A557F}
+    .dark .border-emerald-200,.dark .border-emerald-300{border-color:rgba(16,185,129,.35)} .dark .border-blue-200,.dark .border-blue-300{border-color:rgba(59,130,246,.35)}
+    .dark .border-amber-200,.dark .border-amber-300{border-color:rgba(245,158,11,.4)} .dark .border-red-200{border-color:rgba(239,68,68,.4)}
+    .dark .border-purple-300{border-color:rgba(139,92,246,.4)} .dark .border-navy-200{border-color:#2C4368}
+    .dark .divide-slate-100>:not([hidden])~:not([hidden]),.dark .divide-slate-50>:not([hidden])~:not([hidden]){border-color:#1A2A44}
+    .dark input,.dark select,.dark textarea{background-color:#0F1A2B;color:#E8EEF8;border-color:#2C4368}
+    .dark input::placeholder{color:#55657F}
+    .dark input:disabled{background-color:#0B1726;color:#7686A0}
+    .dark .shadow-sm,.dark .shadow-lg{box-shadow:0 1px 2px rgba(0,0,0,.4)}
+    .dark .recharts-text,.dark .recharts-cartesian-axis-tick-value{fill:#93A3BA}
+    .dark .recharts-cartesian-grid line{stroke:#223556}
+    .dark .recharts-default-tooltip{background-color:#111E33!important;border-color:#223556!important;color:#E8EEF8}
+    .dark .recharts-tooltip-item,.dark .recharts-tooltip-label{color:#E8EEF8!important}
+    .dark .recharts-legend-item-text{color:#B8C4D6!important}
+    .dark .bg-slate-100.text-slate-600,.dark .bg-slate-100.text-slate-500{color:#B8C4D6}
   </style>
 </head>
 <body class="bg-slate-100 text-slate-800 min-h-screen">
@@ -119,7 +187,7 @@ function Login(){
         React.createElement('img',{src:'/icons/icon-192.png',alt:'Reay Logo',className:'w-12 h-12 rounded-xl object-cover'}),
         React.createElement('div',null,
           React.createElement('p',{className:'font-bold text-slate-800 text-lg'},'Reay Family'),
-          React.createElement('p',{className:'text-slate-400 text-sm'},'Budget Tracker')
+          React.createElement('p',{className:'text-ember-500 text-[11px] tracking-[.25em] uppercase font-semibold'},'Maverick · Budget')
         )
       ),
       React.createElement('form',{onSubmit:submit,className:'space-y-4'},
@@ -145,9 +213,12 @@ function Login(){
 // ── Nav ───────────────────────────────────────────────────────────────────────
 function Nav({page,setPage,session}){
   const[open,setOpen]=useState(false);
-  const links=[{id:'dashboard',label:'Dashboard',e:'📊'},{id:'budget',label:'Budget',e:'💰'},{id:'history',label:'History',e:'📅'},{id:'goals',label:'Goals',e:'🎯'},{id:'banking',label:'Banking',e:'🏦'},{id:'plan',label:'Plan',e:'🧭'}];
+  const links=[{id:'dashboard',label:'Dashboard',e:'📊'},{id:'budget',label:'Budget',e:'💰'},{id:'banking',label:'Banking',e:'🏦'},{id:'plan',label:'Plan',e:'🧭'},{id:'history',label:'History',e:'📅'}];
   const go=id=>{setPage(id);setOpen(false)};
   const initials=(session?.user?.email||'?').slice(0,1).toUpperCase();
+  const[dark,setDark]=useState(typeof document!=='undefined'&&document.documentElement.classList.contains('dark'));
+  const toggleTheme=()=>{const n=!dark;setDark(n);document.documentElement.classList.toggle('dark',n);try{localStorage.setItem('theme',n?'dark':'light');}catch(_){}};
+  const themeBtn=extra=>React.createElement('button',{onClick:toggleTheme,title:dark?'Switch to light':'Switch to dark',className:'w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-sm '+(extra||'')},dark?'☀':'☾');
   const handleSignOut=async()=>{
     const demoMode=localStorage.getItem('demo_session')==='true';
     if(demoMode){
@@ -163,18 +234,20 @@ function Nav({page,setPage,session}){
         React.createElement('div',{className:'flex items-center gap-3'},
           React.createElement('img',{src:'/icons/icon-192.png',alt:'Reay Logo',className:'w-10 h-10 rounded-xl object-cover'}),
           React.createElement('div',null,
-            React.createElement('p',{className:'font-bold leading-tight'},'Reay Family'),
-            React.createElement('p',{className:'text-blue-300 text-[10px] leading-tight tracking-widest uppercase'},'Budget Tracker')
+            React.createElement('p',{className:'font-display font-bold leading-tight text-lg tracking-wide'},'REAY FAMILY'),
+            React.createElement('p',{className:'text-ember-400 text-[10px] leading-tight tracking-[.25em] uppercase font-semibold'},'Maverick · Budget')
           )
         ),
         React.createElement('div',{className:'hidden md:flex items-center gap-1'},
-          ...links.map(l=>React.createElement('button',{key:l.id,onClick:()=>go(l.id),className:`px-4 py-2 rounded-xl text-sm font-medium transition-all ${page===l.id?'bg-white/20 text-white':'text-blue-200 hover:bg-white/10 hover:text-white'}`},`${l.e} ${l.label}`))
+          ...links.map(l=>React.createElement('button',{key:l.id,onClick:()=>go(l.id),className:`px-4 py-2 rounded-xl text-sm font-semibold font-display tracking-wide uppercase transition-all ${page===l.id?'bg-white/10 text-white shadow-[inset_0_-2px_0_#F5862B]':'text-blue-200 hover:bg-white/10 hover:text-white'}`},`${l.e} ${l.label}`))
         ),
         React.createElement('div',{className:'flex items-center gap-2'},
           React.createElement('div',{className:'hidden md:flex items-center gap-2'},
+            themeBtn(),
             React.createElement('div',{className:'w-8 h-8 rounded-full bg-white/20 flex items-center justify-center text-sm font-bold'},initials),
             React.createElement('button',{onClick:()=>handleSignOut(),className:'text-blue-300 hover:text-white text-xs font-medium px-2 py-1 rounded-lg hover:bg-white/10 transition-all'},'Sign out')
           ),
+          themeBtn('md:hidden'),
           React.createElement('button',{className:'md:hidden p-2 rounded-lg hover:bg-white/10',onClick:()=>setOpen(!open)},open?'✕':'☰')
         )
       )
@@ -187,8 +260,8 @@ function Nav({page,setPage,session}){
 }
 
 // ── Dashboard ─────────────────────────────────────────────────────────────────
-function Dashboard({d}){
-  const{categories,items,months,actuals,monthBudgets,adhocList}=d;
+function Dashboard({d,go}){
+  const{categories,items,months,actuals,monthBudgets,adhocList,obMappings=[],plans=[],oneoffs=[]}=d;
   const latestMonth=months.length>0?months[months.length-1]:null;
   const getBudget=itemId=>{
     if(latestMonth){const mb=monthBudgets.find(b=>b.month_id===latestMonth.id&&b.item_id===itemId);if(mb)return parseFloat(mb.budget_amount);}
@@ -209,16 +282,47 @@ function Dashboard({d}){
     return React.createElement('text',{x,y,fill:'white',textAnchor:'middle',dominantBaseline:'central',fontSize:11,fontWeight:'bold'},`${(percent*100).toFixed(0)}%`);
   };
   const catBar=[...categories].sort((a,b)=>a.sort_order-b.sort_order).filter(c=>c.name!=='Income').map(cat=>({name:cat.name,budget:Math.round(items.filter(i=>i.category_id===cat.id).reduce((s,i)=>s+getBudget(i.id),0))}));
+  // Today: where the month in progress stands and what needs doing.
+  const todayIso=toISO(new Date());
+  const monthStart=latestMonth?(latestMonth.start_date||latestMonth.month_date):null;
+  const monthEnd=(()=>{if(!latestMonth)return null;const d=new Date(latestMonth.month_date+'T00:00:00');const e=closestWorkingDay25(d.getFullYear(),d.getMonth());e.setDate(e.getDate()-1);return toISO(e);})();
+  const daysBetween=(a,b)=>Math.round((new Date(b+'T00:00:00')-new Date(a+'T00:00:00'))/864e5)+1;
+  const dayTotal=(()=>{if(!monthStart||!monthEnd)return null;const n=daysBetween(monthStart,monthEnd);return n>0?n:null;})();
+  const dayNow=monthStart?Math.max(0,Math.min(dayTotal||999,daysBetween(monthStart,todayIso<monthStart?monthStart:todayIso))):null;
+  const actualFor=itemId=>latestMonth?(parseFloat(actuals.find(a=>a.month_id===latestMonth.id&&a.item_id===itemId)?.actual_amount)||0):0;
+  const spentSoFar=items.filter(i=>expenseCats.find(c=>c.id===i.category_id)).reduce((s,i)=>s+actualFor(i.id),0);
+  const incomeSoFar=items.filter(i=>incomeCats.find(c=>c.id===i.category_id)).reduce((s,i)=>s+actualFor(i.id),0)+adhocTotal;
+  const pendingReview=obMappings.filter(m=>!m.confirmed&&!m.ignored).length;
+  const thisPlan=latestMonth?plans.find(p=>p.month_id===latestMonth.id):null;
+  const oneoffsDue=latestMonth?oneoffs.filter(o=>o.month_id===latestMonth.id&&!o.paid):[];
+  const chip=(label,target,tone)=>React.createElement('button',{onClick:()=>go&&go(target),className:`text-xs font-semibold px-3 py-1.5 rounded-full border transition-colors ${tone==='warn'?'bg-amber-400/20 border-amber-300/40 text-amber-100 hover:bg-amber-400/30':tone==='ok'?'bg-emerald-400/20 border-emerald-300/40 text-emerald-100':'bg-white/10 border-white/20 text-blue-100 hover:bg-white/20'}`},label);
+  const todayStrip=latestMonth&&React.createElement('div',{className:'bg-navy-800 text-white rounded-2xl px-6 py-4'},
+    React.createElement('div',{className:'flex flex-wrap items-baseline justify-between gap-3 mb-3'},
+      React.createElement('div',null,React.createElement('p',{className:'text-blue-300 text-xs font-semibold uppercase tracking-wide'},'Today · '+latestMonth.month_label),React.createElement('p',{className:'text-lg font-bold'},dayTotal?'Day '+dayNow+' of '+dayTotal:latestMonth.month_label)),
+      React.createElement('div',{className:'flex flex-wrap gap-2'},
+        pendingReview>0?chip(pendingReview+' bank line'+(pendingReview===1?'':'s')+' to review','banking','warn'):chip('Bank lines all reviewed','banking','ok'),
+        !thisPlan?chip('No plan yet for this month','plan','warn'):thisPlan.status==='confirmed'?chip('Plan confirmed','plan','ok'):chip('Plan drafted, not confirmed','plan','warn'),
+        oneoffsDue.length>0&&chip(oneoffsDue.length+' one-off'+(oneoffsDue.length===1?'':'s')+' still to pay','plan',null)
+      )
+    ),
+    React.createElement('div',{className:'grid grid-cols-2 sm:grid-cols-4 gap-x-6 gap-y-3'},
+      React.createElement('div',null,React.createElement('p',{className:'text-blue-300 text-xs font-semibold uppercase tracking-wide'},'Income so far'),React.createElement('p',{className:'text-xl font-bold text-emerald-300'},gbp(incomeSoFar)),React.createElement('p',{className:'text-blue-300 text-xs'},'of '+gbp(totalIncome)+' planned')),
+      React.createElement('div',null,React.createElement('p',{className:'text-blue-300 text-xs font-semibold uppercase tracking-wide'},'Spent so far'),React.createElement('p',{className:'text-xl font-bold '+(spentSoFar>totalExpenses?'text-red-300':'')},gbp(spentSoFar)),React.createElement('p',{className:'text-blue-300 text-xs'},'of '+gbp(totalExpenses)+' planned')),
+      React.createElement('div',null,React.createElement('p',{className:'text-blue-300 text-xs font-semibold uppercase tracking-wide'},'Left to spend'),React.createElement('p',{className:'text-xl font-bold '+(totalExpenses-spentSoFar>=0?'text-emerald-300':'text-red-300')},gbp(totalExpenses-spentSoFar)),dayTotal&&dayNow<dayTotal&&React.createElement('p',{className:'text-blue-300 text-xs'},gbp((totalExpenses-spentSoFar)/Math.max(1,dayTotal-dayNow))+' a day for '+(dayTotal-dayNow)+' days')),
+      React.createElement('div',null,React.createElement('p',{className:'text-blue-300 text-xs font-semibold uppercase tracking-wide'},'Month progress'),React.createElement('div',{className:'bg-white/20 rounded-full h-2.5 overflow-hidden mt-2'},React.createElement('div',{className:'h-2.5 rounded-full bg-gradient-to-r from-emerald-400 to-emerald-300',style:{width:(dayTotal?Math.round(100*dayNow/dayTotal):0)+'%'}})),React.createElement('p',{className:'text-blue-300 text-xs mt-1'},'spend '+(totalExpenses?Math.round(100*spentSoFar/totalExpenses):0)+'% · time '+(dayTotal?Math.round(100*dayNow/dayTotal):0)+'%'))
+    )
+  );
   return React.createElement('div',{className:'space-y-6 fade-in'},
     React.createElement('div',{className:'flex items-center justify-between'},
       React.createElement('div',null,
         React.createElement('h2',{className:'text-xl font-bold text-slate-800'},'Dashboard'),
-        React.createElement('p',{className:'text-slate-400 text-sm mt-0.5'},latestMonth?`Budget figures for ${latestMonth.month_label}`:'Monthly budget at a glance')
+        React.createElement('p',{className:'text-slate-400 text-sm mt-0.5'},latestMonth?`The plan for ${latestMonth.month_label}`:'Monthly budget at a glance')
       ),
       React.createElement('div',{className:'flex items-center gap-2 text-xs text-slate-400'},
         React.createElement('span',{className:'w-2 h-2 rounded-full bg-emerald-400 inline-block'}),'Live from Supabase'
       )
     ),
+    todayStrip,
     React.createElement('div',{className:'grid grid-cols-2 lg:grid-cols-4 gap-4'},
       React.createElement(KpiCard,{label:'Monthly Income',value:gbp(totalIncome),sub:adhocTotal>0?`incl. ${gbp(adhocTotal)} additional`:'Salary 1 + Salary 2',icon:'💵',color:'green'}),
       React.createElement(KpiCard,{label:'Total Outgoings',value:gbp(totalExpenses),sub:'All categories',icon:'💳',color:'blue'}),
@@ -384,7 +488,7 @@ function Budget({d,session}){
     let ny,nm;
     if(last){const d=new Date(last.month_date+'T00:00:00');nm=d.getMonth()+1;ny=d.getFullYear();if(nm>11){nm=0;ny++;}}
     else{const n=new Date();nm=n.getMonth();ny=n.getFullYear();}
-    const startDate=closestWorkingDay25(ny,nm);
+    const startDate=closestWorkingDay25(nm===0?ny-1:ny,nm===0?11:nm-1); // payday of the previous calendar month
     const monthDate=new Date(ny,nm,1);
     const label=monthDate.toLocaleDateString('en-GB',{month:'long',year:'numeric'});
     const{data:newMonth}=await sb.from('budget_months').insert({month_label:label,month_date:toISO(monthDate),start_date:toISO(startDate)}).select().single();
@@ -817,7 +921,7 @@ function Goals({d}){
 
   return React.createElement('div',{className:'space-y-6 fade-in'},
     React.createElement('div',{className:'flex items-center justify-between'},
-      React.createElement('div',null,React.createElement('h2',{className:'text-xl font-bold text-slate-800'},'Goals'),React.createElement('p',{className:'text-slate-400 text-sm mt-0.5'},'Savings targets & progress · monthly allocations are decided on the Plan tab')),
+      React.createElement('div',null,React.createElement('h2',{className:'text-xl font-bold text-slate-800'},'Goals'),React.createElement('p',{className:'text-slate-400 text-sm mt-0.5'},'Savings targets and progress. Monthly allocations are decided in the plan above.')),
       !showNew&&!editingId&&React.createElement('button',{onClick:openNew,className:'bg-navy-800 text-white text-sm font-medium px-4 py-2 rounded-xl hover:bg-navy-900 shadow-sm'},'+ Add Goal')
     ),
     React.createElement('div',{className:'bg-navy-800 text-white rounded-2xl p-5'},
@@ -1071,7 +1175,7 @@ function Banking({d,session}){
           React.createElement('label',{className:'block text-xs font-medium text-slate-500 mb-1'},'Ignore transactions before'),
           React.createElement('input',{type:'date',value:ignoreBefore,onChange:e=>setIgnoreBefore(e.target.value),className:'border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-700'})
         ),
-        React.createElement('label',{className:`inline-flex items-center justify-center bg-navy-800 hover:bg-navy-900 text-white px-5 py-2.5 rounded-lg font-medium text-sm cursor-pointer transition-colors ${importing?'opacity-50 pointer-events-none':''}`},
+        React.createElement('label',{className:`inline-flex items-center justify-center bg-ember-500 hover:bg-ember-600 text-navy-900 px-5 py-2.5 rounded-lg font-semibold text-sm cursor-pointer transition-colors ${importing?'opacity-50 pointer-events-none':''}`},
           importing?(importResult?.matching?'Matching… stay on this tab':'Importing…'):'Choose CSV file…',
           React.createElement('input',{type:'file',accept:'.csv,text/csv',onChange:handleImport,disabled:importing,className:'hidden'})
         ),
@@ -1210,7 +1314,7 @@ function Plan({d,session}){
       React.createElement('div',{className:'flex items-center gap-2'},
         React.createElement('select',{value:selectedMonth?.id||'',onChange:e=>setSelectedMonth(months.find(m=>m.id===parseInt(e.target.value,10))||null),className:'border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-700 bg-white'},...months.map(m=>React.createElement('option',{key:m.id,value:m.id},m.month_label))),
         React.createElement('button',{onClick:checkIn,disabled:checking||!selectedMonth,className:'bg-white hover:bg-slate-50 disabled:opacity-50 text-navy-800 border border-navy-200 px-4 py-2 rounded-lg font-medium text-sm transition-colors'},checking?'Checking…':'How are we doing?'),
-        React.createElement('button',{onClick:generate,disabled:generating||confirmed||!selectedMonth,className:'bg-navy-800 hover:bg-navy-900 disabled:opacity-50 text-white px-5 py-2 rounded-lg font-medium text-sm transition-colors'},generating?'Thinking…':planRow?'Regenerate plan':'Generate plan')
+        React.createElement('button',{onClick:generate,disabled:generating||confirmed||!selectedMonth,className:'bg-ember-500 hover:bg-ember-600 disabled:opacity-50 text-navy-900 px-5 py-2 rounded-lg font-semibold text-sm transition-colors'},generating?'Thinking…':planRow?'Regenerate plan':'Generate plan')
       )
     ),
     error&&React.createElement('div',{className:'bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-lg text-sm flex justify-between items-start'},React.createElement('span',null,error),React.createElement('button',{onClick:()=>setError(''),className:'text-red-400 hover:text-red-600 ml-3'},'✕')),
@@ -1300,7 +1404,8 @@ function Plan({d,session}){
         confirmed?React.createElement('p',{className:'text-sm text-emerald-700 font-medium'},'✓ Plan confirmed and applied'):
         React.createElement('div',{className:'flex items-center gap-3'},React.createElement('p',{className:'text-xs text-slate-400 max-w-xs'},'Confirming applies the budget changes to this month, adds the allocations to the goals and takes the payments off the debt balances.'),React.createElement('button',{onClick:confirmPlan,disabled:confirming,className:'bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-5 py-2.5 rounded-lg font-medium text-sm'},confirming?'Applying…':'Confirm plan'))
       )
-    )
+    ),
+    React.createElement('div',{className:'border-t-2 border-slate-200 pt-6'},React.createElement(Goals,{d}))
   );
 }
 function App(){
@@ -1425,10 +1530,9 @@ function App(){
   return React.createElement('div',{className:'min-h-screen flex flex-col'},
     React.createElement(Nav,{page,setPage,session}),
     React.createElement('main',{className:'flex-1 max-w-6xl w-full mx-auto px-4 py-6'},
-      page==='dashboard'&&React.createElement(Dashboard,{d:shared}),
+      page==='dashboard'&&React.createElement(Dashboard,{d:shared,go:setPage}),
       page==='budget'&&React.createElement(Budget,{d:shared,session}),
       page==='history'&&React.createElement(History,{d:shared}),
-      page==='goals'&&React.createElement(Goals,{d:shared}),
       page==='banking'&&React.createElement(Banking,{d:shared,session}),
       page==='plan'&&React.createElement(Plan,{d:shared,session}),
       page==='privacy'&&React.createElement(Privacy,{onBack:()=>setPage('dashboard')})

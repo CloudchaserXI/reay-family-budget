@@ -1,4 +1,4 @@
-const CACHE_NAME = 'reay-budget-v27';
+const CACHE_NAME = 'reay-budget-v29';
 
 // Assets to cache on install — the full app shell
 const PRECACHE = [
@@ -41,7 +41,7 @@ self.addEventListener('fetch', event => {
   }
 
   // CDN resources (React, Recharts, Tailwind) — cache after first load
-  if (url.hostname === 'esm.sh' || url.hostname === 'cdn.tailwindcss.com') {
+  if (url.hostname === 'esm.sh' || url.hostname === 'cdn.tailwindcss.com' || url.hostname === 'fonts.googleapis.com' || url.hostname === 'fonts.gstatic.com') {
     event.respondWith(
       caches.open(CACHE_NAME).then(cache =>
         cache.match(event.request).then(cached => {

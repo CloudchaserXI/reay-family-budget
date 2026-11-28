@@ -34,9 +34,9 @@ One job per tab; anything that duplicates another tab gets removed.
 | **Banking** | The inbox: import statements, decide what each line is. | Confirm / Skip / new line; the decisions become rules. | Working. The duplicate "Monthly Budget Summary" table was removed on 28 Nov. |
 | **Budget** | The plan, line by line, and how each line is tracking this month. The only place the plan is edited. | Standing amounts, this-month overrides, add / rename / retire lines, add months, ad-hoc income, manual (cash) amounts. | Reworked 28 Nov. |
 | **Plan** | The monthly decision and the mid-month check-in. | Debts, one-offs, the AI plan (edit, confirm). | Built 28 Nov, not yet run on real data. |
-| **Goals** | The destinations: targets, grades, balances, withdrawals. | Goals; balances move when a plan is confirmed or a withdrawal is recorded. | The old AI savings panel was removed on 28 Nov (the Plan tab does that job). |
+| **Goals** (section at the bottom of Plan since 28 Nov) | The destinations: targets, grades, balances, withdrawals. | Goals; balances move when a plan is confirmed or a withdrawal is recorded. | Folded into the Plan tab so the monthly decision and its destinations are one page. Old AI savings panel removed. |
 | **History** | Closed months side by side. | None. | Works off actuals; will become useful from the second closed month. |
-| **Dashboard** | Should be "today": where the month stands and what needs doing. | None. | **Gap:** it still shows the *plan* only (budget by category, top items by budget). It needs reworking into: days into the month, spent vs plan, left to spend, income so far, pending review count, plan status, confirmed plan headline, one-offs still due. Not started. |
+| **Dashboard** | "Today" strip on top (day N of M, income so far, spent so far, left to spend with a per-day figure, month progress, chips for bank lines to review / plan status / one-offs due, each a link to the right tab), then the plan charts Jarryd likes. | None. | Strip added 28 Nov. |
 
 **Actuals model (changed 28 Nov):** `month_actuals.actual_amount` = sum of confirmed, non-ignored bank lines for the month and line + `manual_amount`. It is recomputed from the mappings on every decision (`recomputeActual()`), never incremented, so undo, re-import and manual edits cannot drift. The Budget tab edits only `manual_amount`. All 28 existing actuals were rebuilt from the mappings on 28 Nov.
 
@@ -45,7 +45,12 @@ One job per tab; anything that duplicates another tab gets removed.
 **Open design decisions (Jarryd):**
 1. **Card spending.** The current account only shows the payments to the three cards (~£3,970 in the November month, about 40% of outgoings), not what was bought. Either accept "Credit Card Payments" as one lump, or import the card statements too: then card purchases get itemised into Food / Travel / etc., and the payment lines on both sides become transfers to skip (the "Credit Card Payments" line retires). The parser already copes with a date / description / amount layout; card exports need a sign flip and an account label, about an hour of work plus a change to the Credit Card Payments rule.
 2. **Savings reconciliation.** Goal balances are moved by plan confirmations, but nothing checks them against the real savings account. A monthly "savings balance" entry (one number) on the Goals or Plan tab would show unallocated or over-allocated money. Cheap to add.
-3. **Dashboard rework** as above. Medium.
+3. ~~Dashboard rework~~ done as a strip on top of the existing charts (Jarryd likes the charts).
+4. **Card spending via open banking only.** Decided 28 Nov: itemising cards by hand from card CSVs is not worth it; it only happens if the Enable Banking pull proves itself and brings the card accounts along. Until then "Credit Card Payments" stays one lump.
+
+**Nav is five tabs (28 Nov):** Dashboard · Budget · Banking · Plan · History. Labels stay plain English on purpose (Charlie should not have to decode a metaphor); the Top Gun identity lives in the visuals.
+
+**Visual identity (28 Nov):** naval-aviation instrument panel. Barlow / Barlow Condensed from Google Fonts (cached by the service worker), tabular numerals, deep navy with an ember-orange accent (`ember` scale in the Tailwind config), faint radar grid on the body, ember hairline under the nav, active tab underlined in ember. **Dark mode** uses Tailwind's class strategy: a tiny inline script sets `html.dark` before paint from `localStorage.theme` or the device setting, the ☾/☀ button in the nav toggles it, and a block in the `<style>` remaps every colour utility the app uses (`.dark .bg-white`, `.dark .text-slate-600`, …). When you add a new colour class, check it in dark mode; if it reads wrong, add a line to that block. New icon set (`icon.svg` → `icons/*.png` via `npx sharp-cli`): jet climbing through an ember bezel on navy.
 
 ## 1. Read this first (one minute)
 
@@ -74,7 +79,7 @@ Expect `200`. Open it in the browser pane and you should see the Reay Family log
 | Login (Supabase Auth email/password) | Working. Demo mode button also present. |
 | Dashboard, Budget (enter actuals per month), History, Goals, Privacy page | Deployed; page renders with no console errors; module script parses cleanly. Not clicked through while logged in during the review (Claude has no password). |
 | AI Savings Suggestion panel (`/api/ai-savings`) | **Working live.** `ANTHROPIC_API_KEY` is set in Vercel (confirmed by a real round-trip). Uses `claude-haiku-4-5-20251001`. |
-| PWA: manifest, icons, service worker | Working. Service worker is cache-first for the app shell, so **every change to `index.html` needs a `CACHE_NAME` bump in `sw.js`** (now `reay-budget-v27`). |
+| PWA: manifest, icons, service worker | Working. Service worker is cache-first for the app shell, so **every change to `index.html` needs a `CACHE_NAME` bump in `sw.js`** (now `reay-budget-v29`). |
 | Database | 5 categories, 45 active budget lines, 4 goals, 2 months (**November 2026** `start_date 2026-10-23` = baseline; **December 2026** `start_date 2026-11-25` = first live month; the three empty test months and their 120 overrides were deleted on 28 Nov), **0 actuals entered**. Bank tables exist and are empty; `ob_transaction_mappings` gained `month_id` and a unique key on `transaction_id` by migration. |
 
 ### Built, awaiting first real run
@@ -225,7 +230,8 @@ Things in the data that look like mistakes or need a decision (raise with Jarryd
 - `index.html` — the whole front end. One `<script type="module">` with React.createElement (no JSX). Components in order: `Spinner`, `Badge`, `KpiCard`, `Card`, `Login`, `Nav`, `Dashboard`, `Budget`, `History`, `AISavingsPanel`, `Goals`, `Privacy`, `Banking`, `Plan`, `App`. Data loads once in `App` (eleven parallel Supabase selects) and is passed down as props; `refresh()` reloads everything. Lines are long and dense; search by function name.
 - `api/_statement.js` — CSV parser. `api/_categorise.js` — Claude matcher. `api/_enablebanking.js` — shared helpers (Supabase client, token verification, actuals adjustment, month lookup, Enable Banking JWT). Underscore files are not routes.
 - `api/ob-import.js` — statement import. `api/ob-confirm.js` — review decisions. `api/_plan.js` + `api/plan.js` (actions generate / checkin / confirm) — the monthly plan and the mid-month check-in. Vercel Hobby allows 12 functions per deployment, which is why actions share a route; the folder is at 10. `api/ob-status.js`, `ob-pull.js`, `ob-auth-url.js`, `ob-callback.js`, `ob-disconnect.js`, `ob-institutions.js`, `ob-categorise.js` — the parked Enable Banking route and HTTP wrapper. `api/ai-savings.js` — Anthropic proxy for the Goals page.
-- `sw.js` — service worker. Bump `CACHE_NAME` whenever `index.html` changes.
+- `sw.js` — service worker. Bump `CACHE_NAME` whenever `index.html` changes. Caches esm.sh, Tailwind and Google Fonts after first load.
+- `icon.svg` — source of the app icon; regenerate PNGs with `npx --yes sharp-cli --input icon.svg --output icons/icon-512.png resize 512 512` (and 192, 180, 32, 16).
 - `vercel.json` — SPA rewrite + cron. `manifest.json`, `icons/`, `icon.svg` — PWA.
 - `Budget - Cadet Meadow Project.xlsx` — the original Excel, kept for reference.
 
@@ -233,6 +239,7 @@ Things in the data that look like mistakes or need a decision (raise with Jarryd
 - Files are CRLF. Git shows "LF will be replaced by CRLF" warnings; ignore them.
 - Vercel Hobby allows **12 serverless functions** per deployment; `api/` is at 10. New endpoints should be actions on an existing route (see `api/plan.js`), not new files.
 - Secrets live only in Vercel env vars. The Supabase anon key in `index.html` is public by design. Never put the service-role key, DB password or API keys in the repo (it is public).
+- "+ Add month" on the Budget page and `ensureMonthsThrough()` on import both start a month on the payday of the *previous* calendar month (fixed 28 Nov; the page used to take the 25th of the month itself).
 - Budget months run payday to payday: `start_date` is the 25th of the previous calendar month, or the Friday before when the 25th is a weekend (`closestWorkingDay25` in `index.html`). A transaction on the 24th belongs to the previous month. `monthIdFor()` implements this and returns null before the first month.
 - Variance = budget − actual. Surplus = income − all outgoings. Effective budget for a month = `month_budgets` override if present, else `budget_items.budget_amount`.
 - Debits are stored negative in `ob_transactions.amount`; actuals use the absolute value. A transaction counts towards actuals only while its mapping is confirmed, not ignored, and assigned to a line; `adjustActual()` is the only code that changes `month_actuals` from bank data.
