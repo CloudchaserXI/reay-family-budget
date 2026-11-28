@@ -1,4 +1,5 @@
 import { createSupabase, verifyUser, adjustActual, syncIncomeBudget } from './_enablebanking.js';
+import { learnRule, normaliseDescription } from './_categorise.js';
 
 // Confirms, re-assigns or ignores the mapping of one bank transaction to a
 // budget line, and keeps month_actuals in step with that decision.
@@ -30,7 +31,7 @@ export default async function handler(req, res) {
 
     const { data: tx } = await sb
       .from('ob_transactions')
-      .select('amount')
+      .select('amount, description')
       .eq('id', mapping.transaction_id)
       .single();
     const amount = Math.abs(parseFloat(tx?.amount) || 0);
@@ -64,6 +65,14 @@ export default async function handler(req, res) {
     // Income lines: the month's budget follows what actually arrived.
     if (wasCounted) await syncIncomeBudget(sb, mapping.month_id, mapping.item_id);
     if (nowCounted) await syncIncomeBudget(sb, mapping.month_id, next.item_id);
+
+    // Learn from the decision so the same payee never needs review again.
+    // (Undoing a confirmation does not create a rule.)
+    if (body.learn !== false && tx?.description) {
+      if (nowCounted) await learnRule(sb, { description: tx.description, itemId: next.item_id, action: 'map', source: 'confirm' });
+      else if (next.ignored) await learnRule(sb, { description: tx.description, action: 'ignore', source: 'skip' });
+      else if (wasCounted) await sb.from('ob_descriptor_rules').delete().eq('pattern', normaliseDescription(tx.description)); // undo
+    }
 
     res.json({ success: true });
   } catch (err) {

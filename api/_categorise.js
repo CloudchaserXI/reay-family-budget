@@ -1,74 +1,145 @@
-// Shared transaction categoriser. Asks Claude to match bank transactions to
-// budget lines, stores one mapping per transaction, and rolls auto-confirmed
-// matches into month_actuals once. Used by ob-import (CSV) and ob-pull (API),
-// and exposed over HTTP by ob-categorise.
+// Shared transaction categoriser. Applies the household's learned rules first
+// (description -> budget line, or ignore), then asks Claude about whatever is
+// left, stores one mapping per transaction, and rolls confirmed matches into
+// month_actuals once. Used by ob-import (CSV) and ob-pull (API).
 import { adjustActual, monthIdFor, syncIncomeBudget } from './_enablebanking.js';
 
 export const AUTO_CONFIRM = 0.9;
 const BATCH = 20;
 
+// Bank descriptions vary by reference numbers and store codes
+// ("AMAZON* BB6R95HY4", "Amazon Prime*BB8RX", "C REAY 14NOV26"). Split on
+// punctuation, drop any token that contains a digit, upper-case, collapse.
+// "Amazon Prime*BB8RX" → "AMAZON PRIME", "PAYPAL *SPOTIFY*P4" → "PAYPAL SPOTIFY".
+export function normaliseDescription(desc) {
+  return String(desc || '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9&]+/g, ' ')
+    .split(' ')
+    .filter((t) => t && !/\d/.test(t))
+    .join(' ')
+    .trim();
+}
+
+// Records (or refreshes) a rule from a user decision. item_id null + action
+// 'ignore' means "this is not spending: skip it next time".
+export async function learnRule(sb, { description, itemId, action = 'map', source = 'confirm' }) {
+  const pattern = normaliseDescription(description);
+  if (!pattern || pattern.length < 3) return;
+  if (action === 'map' && !itemId) return;
+  await sb.from('ob_descriptor_rules').upsert(
+    { pattern, example: String(description).slice(0, 120), action, item_id: action === 'map' ? itemId : null, source, updated_at: new Date().toISOString() },
+    { onConflict: 'pattern' }
+  );
+}
+
 // transactions: [{ id, description, amount, currency, transaction_date }]
-// items: [{ id, name }] (active budget lines)   months: sorted asc by month_date
-// Returns { mapped, autoConfirmed, errors[] }. When Claude is unavailable the
-// transactions still get a null mapping so they show up for manual review.
-export async function categoriseTransactions(sb, { transactions, items, months, userId }) {
-  const out = { mapped: 0, autoConfirmed: 0, errors: [] };
+// items: [{ id, name, category_id }] (active budget lines)   months: sorted asc by month_date
+// options.maxBatches caps the Claude calls per invocation; unprocessed rows are
+// reported in `remaining` so the caller can continue in a later request.
+// Returns { mapped, autoConfirmed, byRule, ignored, remaining, errors[] }.
+export async function categoriseTransactions(sb, { transactions, items, months, userId }, options = {}) {
+  const out = { mapped: 0, autoConfirmed: 0, byRule: 0, ignored: 0, remaining: 0, errors: [] };
   if (!transactions?.length) return out;
   const validItemIds = new Set(items.map((i) => i.id));
+  const itemName = (id) => items.find((i) => i.id === id)?.name || '?';
+  const { data: incomeCat } = await sb.from('budget_categories').select('id').eq('name', 'Income').maybeSingle();
+  const incomeItemIds = new Set(items.filter((i) => i.category_id && i.category_id === incomeCat?.id).map((i) => i.id));
 
-  for (let i = 0; i < transactions.length; i += BATCH) {
-    const batch = transactions.slice(i, i + BATCH);
+  const { data: ruleRows } = await sb.from('ob_descriptor_rules').select('id, pattern, action, item_id');
+  const rules = new Map((ruleRows || []).map((r) => [r.pattern, r]));
+
+  const saveMapping = async (tx, { itemId, confidence, source, confirmed, ignored }) => {
+    const monthId = monthIdFor(months, tx.transaction_date);
+    if (!monthId) return false; // before the first budget month: leave unmapped
+    const { error } = await sb.from('ob_transaction_mappings').upsert(
+      { transaction_id: tx.id, user_id: userId, item_id: itemId, month_id: monthId, confidence, source, confirmed, ignored },
+      { onConflict: 'transaction_id' }
+    );
+    if (error) {
+      out.errors.push(`Could not save mapping for transaction ${tx.id}: ${error.message}`);
+      return false;
+    }
+    if (confirmed && !ignored && itemId) {
+      // Callers only pass transactions that have no mapping yet, so each
+      // confirmed amount is added exactly once.
+      await adjustActual(sb, monthId, itemId, Math.abs(parseFloat(tx.amount) || 0));
+      await syncIncomeBudget(sb, monthId, itemId);
+    }
+    out.mapped++;
+    return true;
+  };
+
+  // 1. Learned rules first.
+  const forClaude = [];
+  const hitRuleIds = [];
+  for (const tx of transactions) {
+    const rule = rules.get(normaliseDescription(tx.description));
+    if (rule && (rule.action === 'ignore' || validItemIds.has(rule.item_id))) {
+      const ignored = rule.action === 'ignore';
+      const ok = await saveMapping(tx, { itemId: ignored ? null : rule.item_id, confidence: 1, source: 'rule', confirmed: !ignored, ignored });
+      if (ok) {
+        hitRuleIds.push(rule.id);
+        if (ignored) out.ignored++;
+        else {
+          out.byRule++;
+          out.autoConfirmed++;
+        }
+      }
+    } else {
+      forClaude.push(tx);
+    }
+  }
+  if (hitRuleIds.length) {
+    const counts = hitRuleIds.reduce((acc, id) => ((acc[id] = (acc[id] || 0) + 1), acc), {});
+    for (const [id, n] of Object.entries(counts)) {
+      const { data: r } = await sb.from('ob_descriptor_rules').select('hits').eq('id', id).maybeSingle();
+      await sb.from('ob_descriptor_rules').update({ hits: (r?.hits || 0) + n }).eq('id', id);
+    }
+  }
+
+  // 2. Claude for the rest, in batches, up to the cap.
+  const knownPayees = (ruleRows || [])
+    .filter((r) => r.action === 'map' && validItemIds.has(r.item_id))
+    .slice(0, 80)
+    .map((r) => `- "${r.pattern}" → ${itemName(r.item_id)}`)
+    .join('\n');
+  const maxBatches = options.maxBatches ?? Infinity;
+  let processed = 0;
+  for (let i = 0; i < forClaude.length && i / BATCH < maxBatches; i += BATCH) {
+    const batch = forClaude.slice(i, i + BATCH);
     let decisions;
     let source = 'ai';
     try {
-      decisions = await askClaude(batch, items);
+      decisions = await askClaude(batch, items, knownPayees);
     } catch (err) {
       out.errors.push(`Categorisation unavailable for ${batch.length} transactions: ${err.message}`);
       decisions = batch.map((_, index) => ({ index, itemId: null, confidence: 0 }));
       source = 'pending';
     }
-
     const byIndex = new Map(decisions.map((d) => [d.index, d]));
     for (let index = 0; index < batch.length; index++) {
       const tx = batch[index];
       const d = byIndex.get(index) || { itemId: null, confidence: 0 };
       const itemId = validItemIds.has(d.itemId) ? d.itemId : null;
       const confidence = Math.max(0, Math.min(1, parseFloat(d.confidence) || 0));
-      const monthId = monthIdFor(months, tx.transaction_date);
-      if (!monthId) continue; // before the first budget month: leave unmapped
-      const autoConfirmed = Boolean(itemId) && confidence >= AUTO_CONFIRM;
-
-      const { error } = await sb.from('ob_transaction_mappings').upsert(
-        {
-          transaction_id: tx.id,
-          user_id: userId,
-          item_id: itemId,
-          month_id: monthId,
-          confidence,
-          source,
-          confirmed: autoConfirmed,
-          ignored: false,
-        },
-        { onConflict: 'transaction_id' }
-      );
-      if (error) {
-        out.errors.push(`Could not save mapping for transaction ${tx.id}: ${error.message}`);
-        continue;
-      }
-      // Callers only pass transactions that have no mapping yet, so this adds
-      // each auto-confirmed amount exactly once.
-      if (autoConfirmed) {
-        await adjustActual(sb, monthId, itemId, Math.abs(parseFloat(tx.amount) || 0));
-        await syncIncomeBudget(sb, monthId, itemId);
+      // Income is never auto-confirmed: a salary, a bonus and a transfer from a
+      // family member look alike on a statement, and a wrong income figure
+      // would also rewrite the month's income budget.
+      const autoConfirmed = Boolean(itemId) && confidence >= AUTO_CONFIRM && !incomeItemIds.has(itemId);
+      const ok = await saveMapping(tx, { itemId, confidence, source, confirmed: autoConfirmed, ignored: false });
+      if (ok && autoConfirmed) {
         out.autoConfirmed++;
+        await learnRule(sb, { description: tx.description, itemId, action: 'map', source: 'ai' });
       }
-      out.mapped++;
     }
+    processed += batch.length;
   }
+  out.remaining = forClaude.length - processed;
   return out;
 }
 
-async function askClaude(batch, items) {
+async function askClaude(batch, items, knownPayees) {
   if (!process.env.ANTHROPIC_API_KEY) throw new Error('ANTHROPIC_API_KEY not configured');
 
   const itemList = items.map((item) => `- ${item.name} (ID: ${item.id})`).join('\n');
@@ -81,11 +152,11 @@ async function askClaude(batch, items) {
     )
     .join('\n');
 
-  const prompt = `Match each UK bank transaction to the household budget line it belongs to.
+  const prompt = `Match each UK bank transaction from the Reay family's Lloyds current account to the household budget line it belongs to.
 
 Budget lines:
 ${itemList}
-
+${knownPayees ? `\nPayees the family has already matched (treat similar descriptions the same way):\n${knownPayees}\n` : ''}
 Transactions (index. date: description (amount, debit/credit)):
 ${txList}
 
@@ -94,8 +165,11 @@ Respond with only a JSON array, one entry per transaction in the same order:
 
 Rules:
 - itemId null when no line fits or you are unsure.
-- confidence ${AUTO_CONFIRM} or above only when the match is clear from the description (for example a direct debit named after the payee of a line).
-- Debits are spending; credits are income (salary lines) or transfers.
+- confidence ${AUTO_CONFIRM} or above only when the match is clear from the description (for example a direct debit named after the payee of a line, or a payee from the list above).
+- Debits are spending; credits are income or transfers.
+- Income: Charlie is paid around the 25th (credits labelled SALARIES on or near the 25th are hers → "Charlie"); Jarryd is paid on the last working day of the month → "Jarryd". Small credits from family members, refunds and marketplace sales are "Other Income" at low confidence.
+- Transfers between the family's own accounts (type TFR or FPO to or from REAY, C REAY, J REAY, JG REAY and the like) are not spending or income: itemId null, confidence 0.
+- Payments to credit cards (HALIFAX CREDIT CARD, HALIFAX CLARITY, AMERICAN EXPRESS and similar) are "Credit Card Payments".
 - Transfers to savings count against the Savings lines.`;
 
   const response = await fetch('https://api.anthropic.com/v1/messages', {

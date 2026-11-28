@@ -7,6 +7,11 @@ import { categoriseTransactions } from './_categorise.js';
 // month → insert new transactions (known ones are skipped, so overlapping
 // exports are safe) → categorise anything from this file that has no mapping yet.
 // POST { csv, filename?, ignoreBefore? (YYYY-MM-DD) }  Authorization: Bearer <supabase token>
+// POST { continueMatching: true } matches whatever still has no mapping (no file needed).
+// Each request categorises at most MAX_BATCHES × 20 rows and reports `remaining`;
+// the page keeps calling until it is 0, so a long statement cannot hit the
+// function time limit or be lost when the tab is left.
+const MAX_BATCHES = 6;
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
@@ -16,7 +21,8 @@ export default async function handler(req, res) {
     const userId = await verifyUser(sb, req);
     if (!userId) return res.status(401).json({ error: 'Missing or invalid authorization token' });
 
-    const { csv, filename, ignoreBefore } = req.body || {};
+    const { csv, filename, ignoreBefore, continueMatching } = req.body || {};
+    if (continueMatching) return res.json(await matchRemaining(sb, userId));
     if (!csv || typeof csv !== 'string') return res.status(400).json({ error: 'csv text required' });
     if (csv.length > 3_000_000) return res.status(413).json({ error: 'File too large (3 MB limit)' });
     const cutoff = /^\d{4}-\d{2}-\d{2}$/.test(ignoreBefore || '') ? ignoreBefore : null;
@@ -51,7 +57,10 @@ export default async function handler(req, res) {
       toCategorise: 0,
       mapped: 0,
       autoConfirmed: 0,
+      byRule: 0,
+      ignored: 0,
       pending: 0,
+      remaining: 0,
       warnings: [...parsed.errors],
     };
     if (rows.length === 0) return res.json(summary);
@@ -100,11 +109,14 @@ export default async function handler(req, res) {
     summary.toCategorise = unmapped.length;
 
     if (unmapped.length) {
-      const { data: items } = await sb.from('budget_items').select('id, name').eq('is_active', true);
-      const result = await categoriseTransactions(sb, { transactions: unmapped, items: items || [], months, userId });
+      const { data: items } = await sb.from('budget_items').select('id, name, category_id').eq('is_active', true);
+      const result = await categoriseTransactions(sb, { transactions: unmapped, items: items || [], months, userId }, { maxBatches: MAX_BATCHES });
       summary.mapped = result.mapped;
       summary.autoConfirmed = result.autoConfirmed;
-      summary.pending = result.mapped - result.autoConfirmed;
+      summary.byRule = result.byRule;
+      summary.ignored = result.ignored;
+      summary.pending = result.mapped - result.autoConfirmed - result.ignored;
+      summary.remaining = result.remaining;
       summary.warnings.push(...result.errors);
     }
 
@@ -113,4 +125,35 @@ export default async function handler(req, res) {
     console.error('Import error:', err.message);
     res.status(500).json({ error: err.message });
   }
+}
+
+// Categorises every transaction of the user that still has no mapping, a
+// capped slice at a time. Used after an import that reported `remaining`.
+async function matchRemaining(sb, userId) {
+  const { data: months } = await sb
+    .from('budget_months')
+    .select('id, month_label, month_date, start_date')
+    .order('month_date', { ascending: true });
+  const { data: mappedRows } = await sb.from('ob_transaction_mappings').select('transaction_id').eq('user_id', userId);
+  const mappedIds = new Set((mappedRows || []).map((m) => m.transaction_id));
+  const { data: txs } = await sb
+    .from('ob_transactions')
+    .select('id, description, amount, currency, transaction_date')
+    .eq('user_id', userId)
+    .order('transaction_date', { ascending: true });
+  const unmapped = (txs || []).filter((t) => !mappedIds.has(t.id) && monthIdFor(months || [], t.transaction_date));
+  const summary = { continued: true, toCategorise: unmapped.length, mapped: 0, autoConfirmed: 0, byRule: 0, ignored: 0, pending: 0, remaining: 0, warnings: [] };
+  if (!unmapped.length) return summary;
+  const { data: items } = await sb.from('budget_items').select('id, name, category_id').eq('is_active', true);
+  const result = await categoriseTransactions(sb, { transactions: unmapped, items: items || [], months: months || [], userId }, { maxBatches: MAX_BATCHES });
+  Object.assign(summary, {
+    mapped: result.mapped,
+    autoConfirmed: result.autoConfirmed,
+    byRule: result.byRule,
+    ignored: result.ignored,
+    pending: result.mapped - result.autoConfirmed - result.ignored,
+    remaining: result.remaining,
+    warnings: result.errors,
+  });
+  return summary;
 }

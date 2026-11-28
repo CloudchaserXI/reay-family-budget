@@ -936,6 +936,17 @@ function Banking({d,session}){
   // Only ask for the bank list when the (parked) open-banking panel is opened; the route errors until Enable Banking is configured.
   useEffect(()=>{if(!showConnect||institutions.length)return;const fetchInstitutions=async()=>{try{const res=await fetch('/api/ob-institutions?country=gb');const data=await res.json();if(res.ok&&Array.isArray(data.institutions))setInstitutions(data.institutions);else setError(data.error||'Bank list unavailable');}catch(err){console.error('Fetch institutions error:',err);}};fetchInstitutions();},[showConnect]);
   const handleConnect=async()=>{if(!session?.user?.id){setError('Not authenticated');return;}if(!selectedBank){setError('Please choose your bank first');return;}setConnecting(true);setError('');try{const res=await fetch(`/api/ob-auth-url?userId=${encodeURIComponent(session.user.id)}&institution=${encodeURIComponent(selectedBank)}`);const data=await res.json();if(!res.ok){throw new Error(data.error||`API error: ${res.status}`);}const{url}=data;if(!url)throw new Error('No auth URL returned');window.location.href=url;}catch(err){console.error('Connect error:',err);setError('Failed to connect: '+err.message);setConnecting(false);}};
+  // Keeps asking the server to match until nothing is left; each call is capped so a long statement never times out.
+  const matchUntilDone=async first=>{
+    let total={...first};let guard=0;
+    while(total.remaining>0&&guard<30){
+      guard++;setImportResult({...total,matching:true});
+      const res=await fetch('/api/ob-import',{method:'POST',headers:{Authorization:'Bearer '+session.access_token,'Content-Type':'application/json'},body:JSON.stringify({continueMatching:true})});
+      const more=await res.json();if(!res.ok)throw new Error(more.error||('Matching failed: '+res.status));
+      total={...total,mapped:total.mapped+more.mapped,autoConfirmed:total.autoConfirmed+more.autoConfirmed,byRule:(total.byRule||0)+(more.byRule||0),ignored:(total.ignored||0)+(more.ignored||0),pending:total.pending+more.pending,remaining:more.remaining,warnings:[...(total.warnings||[]),...(more.warnings||[])]};
+    }
+    return total;
+  };
   const handleImport=async e=>{
     const file=e.target.files?.[0];e.target.value='';if(!file)return;
     setImporting(true);setImportError('');setImportResult(null);
@@ -944,10 +955,17 @@ function Banking({d,session}){
       const res=await fetch('/api/ob-import',{method:'POST',headers:{Authorization:'Bearer '+session.access_token,'Content-Type':'application/json'},body:JSON.stringify({csv,filename:file.name,ignoreBefore:ignoreBefore||null})});
       const data=await res.json();
       if(!res.ok)throw new Error(data.error||('Import failed: '+res.status));
-      setImportResult(data);await refresh();
+      const done=await matchUntilDone(data);
+      setImportResult(done);await refresh();
     }catch(err){setImportError(err.message);}
     finally{setImporting(false);}
   };
+  const finishMatching=async()=>{
+    setImporting(true);setImportError('');
+    try{const done=await matchUntilDone({imported:0,duplicates:0,skipped:0,mapped:0,autoConfirmed:0,byRule:0,ignored:0,pending:0,remaining:1,warnings:[],continued:true});setImportResult(done);await refresh();}
+    catch(err){setImportError(err.message);}finally{setImporting(false);}
+  };
+  const unmatchedCount=obTransactions.filter(t=>!obMappings.some(m=>m.transaction_id===t.id)).length;
   const decide=async(m,body)=>{
     setBusyId(m.id);setError('');
     try{
@@ -989,15 +1007,17 @@ function Banking({d,session}){
           React.createElement('input',{type:'date',value:ignoreBefore,onChange:e=>setIgnoreBefore(e.target.value),className:'border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-700'})
         ),
         React.createElement('label',{className:`inline-flex items-center justify-center bg-navy-800 hover:bg-navy-900 text-white px-5 py-2.5 rounded-lg font-medium text-sm cursor-pointer transition-colors ${importing?'opacity-50 pointer-events-none':''}`},
-          importing?'Importing…':'Choose CSV file…',
+          importing?(importResult?.matching?'Matching… stay on this tab':'Importing…'):'Choose CSV file…',
           React.createElement('input',{type:'file',accept:'.csv,text/csv',onChange:handleImport,disabled:importing,className:'hidden'})
         ),
         selectedMonth&&React.createElement('p',{className:'text-xs text-slate-400 sm:ml-auto'},'Current budget month: '+selectedMonth.month_label+(selectedMonth.start_date?' (from '+fmtDate(selectedMonth.start_date)+')':''))
       ),
+      importing&&React.createElement('p',{className:'text-xs text-amber-700 mt-3'},'Matching runs in steps of about 120 lines and can take a few minutes for a long statement. Keep this tab open; if you do leave, come back and press "Finish matching".'),
+      !importing&&unmatchedCount>0&&React.createElement('button',{onClick:finishMatching,className:'mt-3 text-sm font-medium text-navy-800 hover:underline'},'Finish matching ('+unmatchedCount+' line'+(unmatchedCount===1?'':'s')+' not yet matched)'),
       importError&&React.createElement('p',{className:'text-red-600 text-sm mt-3'},importError),
       importResult&&React.createElement('div',{className:'mt-4 bg-slate-50 border border-slate-200 rounded-lg p-3 text-sm text-slate-700'},
         React.createElement('p',{className:'font-medium'},importResult.imported+' new transaction'+(importResult.imported===1?'':'s')+' added'+(importResult.duplicates?' · '+importResult.duplicates+' already present':'')+(importResult.skipped?' · '+importResult.skipped+' ignored (before '+fmtDate(importResult.ignoreBefore||'')+' or before the first budget month)':'')),
-        importResult.toCategorise>0&&React.createElement('p',{className:'mt-1'},importResult.autoConfirmed+' matched automatically · '+importResult.pending+' waiting for review below'),
+        (importResult.toCategorise>0||importResult.continued)&&React.createElement('p',{className:'mt-1'},importResult.autoConfirmed+' matched automatically'+(importResult.byRule?' ('+importResult.byRule+' by your saved rules)':'')+(importResult.ignored?' · '+importResult.ignored+' skipped by rule':'')+' · '+importResult.pending+' waiting for review below'+(importResult.remaining>0?' · '+importResult.remaining+' still matching…':'')),
         (importResult.warnings||[]).length>0&&React.createElement('ul',{className:'mt-2 text-xs text-amber-700 list-disc pl-5'},...importResult.warnings.slice(0,5).map((w,i)=>React.createElement('li',{key:i},w)))
       )
     ),
@@ -1038,7 +1058,7 @@ function Banking({d,session}){
           )
         )
       ),
-      pendingMappings.length>0?React.createElement('div',{className:'bg-blue-50 border border-blue-200 p-4 rounded-lg'},React.createElement('p',{className:'text-blue-800 text-sm font-medium'},'📋 '+pendingMappings.length+' transaction'+(pendingMappings.length===1?'':'s')+' waiting for review. Pick a budget line where needed, then Confirm; Skip anything that is not spending (transfers between your own accounts, refunds).')):React.createElement('div',{className:'bg-slate-50 border border-slate-200 p-4 rounded-lg'},React.createElement('p',{className:'text-slate-600 text-sm'},txnsToUse.length?'All transactions confirmed.':'No transactions yet. Import a statement above.')),
+      pendingMappings.length>0?React.createElement('div',{className:'bg-blue-50 border border-blue-200 p-4 rounded-lg'},React.createElement('p',{className:'text-blue-800 text-sm font-medium'},'📋 '+pendingMappings.length+' transaction'+(pendingMappings.length===1?'':'s')+' waiting for review. Pick a budget line where needed, then Confirm; Skip anything that is not spending (transfers between your own accounts, refunds). Every decision is remembered: the same payee is matched or skipped automatically next time.')):React.createElement('div',{className:'bg-slate-50 border border-slate-200 p-4 rounded-lg'},React.createElement('p',{className:'text-slate-600 text-sm'},txnsToUse.length?'All transactions confirmed.':'No transactions yet. Import a statement above.')),
       pendingMappings.length>0&&Object.entries(pendingByItem).map(([itemId,txns])=>React.createElement('div',{key:itemId,className:'bg-white border border-slate-200 rounded-lg overflow-hidden'},
         React.createElement('div',{className:'bg-slate-50 px-4 py-3 border-b border-slate-200'},React.createElement('p',{className:'font-semibold text-slate-800'},itemId==='unmapped'?'Needs a budget line':'Suggested: '+(items.find(i=>i.id==itemId)?.name||'Unknown'))),
         React.createElement('div',{className:'divide-y divide-slate-100'},

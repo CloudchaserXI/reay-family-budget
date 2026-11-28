@@ -162,7 +162,7 @@ export default async function handler(req, res) {
       const unmappedTxs = (userTxs || []).filter((t) => !mappedIds.has(t.id));
       if (unmappedTxs.length === 0) continue;
 
-      const { data: items } = await sb.from('budget_items').select('id, name').eq('is_active', true);
+      const { data: items } = await sb.from('budget_items').select('id, name, category_id').eq('is_active', true);
       if (!items?.length || !months?.length) continue;
 
       // Stores the mappings and rolls auto-confirmed ones into month_actuals once.

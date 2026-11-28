@@ -57,7 +57,7 @@ Monthly, five categories. Variance = budget − actual. Surplus = income − all
 
 ## Things that look wrong in the stored budget (please help resolve)
 
-- **Credit Card Payments £3,500** under Variable almost certainly double counts card spending that is also itemised (Food, Travel, Petrol, subscriptions paid by card). Decide: is the card line the spend, or are the itemised lines the spend?
+- **Credit Card Payments £3,500 is genuine.** The first statement import (28 Nov 2026) showed the current account only carries the payments to the cards (two Halifax cards and an Amex, about £3,970 in the November month), not the card spending itself. So the itemised lines are debit-card and direct spend, and the card line is the household's main variable spend. The open question is what the card spending behind it consists of; that needs the card statements.
 - **Doggy Day Care £128.30** is identical to Charlie Hair's amount; the April figure was £100. Probably a copy-paste.
 - **Charlie Hair** sits under Variable (April had it under Pets); **Insurance** and **Vet Success** moved from Fixed to Pets. Fine if intended.
 - **Savings Transfer £800** disappeared and **Goals Funding** went from £400 to £2,000. Confirm the intended savings flow.
@@ -77,7 +77,7 @@ Monthly, five categories. Variance = budget − actual. Surplus = income − all
 ## What's built vs. pending in the app
 
 - **Built and live:** login (Jarryd and Charlie only), dashboard, budget page (enter actuals per month, per-month budget overrides, locked lines), history, goals with priority grades, month rollover, ad-hoc income, AI savings-allocation suggestions, installable as a phone app.
-- **Built 28 Nov 2026, first real use pending:** **Lloyds statement import.** Jarryd exports a CSV from Lloyds online banking and drops it into the Banking tab. Each line is matched to a budget line by Claude; clear matches are applied to the month's actual spend automatically, uncertain ones wait for a Confirm/Skip. Re-importing an overlapping export is safe (known lines are skipped). This is how actuals will be filled from now on, so bank descriptions you record here (e.g. `DD OCTOPUS ENERGY`) directly improve matching.
+- **Built 28 Nov 2026, first real use pending:** **Lloyds statement import.** Jarryd exports a CSV from Lloyds online banking and drops it into the Banking tab. Each line is matched to a budget line by Claude; clear matches are applied to the month's actual spend automatically, uncertain ones wait for a Confirm/Skip. Re-importing an overlapping export is safe (known lines are skipped). **The app remembers every Confirm and Skip as a rule**, so a payee only ever needs deciding once; from the second month the regular direct debits match themselves. This is how actuals are filled from now on. First real import done 28 Nov 2026: 286 lines for 23 Oct to 27 Nov.
 - **Parked:** live open banking via **Enable Banking**. Two earlier providers failed on access; this one is coded but never activated. It can be revisited once the statement import has proven the matching flow.
 - **Built 28 Nov 2026, first real use pending:** the **Plan tab** (AI monthly review and plan, see workflow above).
 - **Planned next:** adding/editing budget lines in the app itself (today they can only be changed directly in the database), a descriptor → line rules table that this chat's output can be loaded into, and an AI monthly review at month close ("utility costs trending up, review direct debits" is exactly the kind of note it should produce).

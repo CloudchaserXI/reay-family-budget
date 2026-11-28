@@ -52,7 +52,7 @@ Expect `200`. Open it in the browser pane and you should see the Reay Family log
 | Login (Supabase Auth email/password) | Working. Demo mode button also present. |
 | Dashboard, Budget (enter actuals per month), History, Goals, Privacy page | Deployed; page renders with no console errors; module script parses cleanly. Not clicked through while logged in during the review (Claude has no password). |
 | AI Savings Suggestion panel (`/api/ai-savings`) | **Working live.** `ANTHROPIC_API_KEY` is set in Vercel (confirmed by a real round-trip). Uses `claude-haiku-4-5-20251001`. |
-| PWA: manifest, icons, service worker | Working. Service worker is cache-first for the app shell, so **every change to `index.html` needs a `CACHE_NAME` bump in `sw.js`** (now `reay-budget-v20`). |
+| PWA: manifest, icons, service worker | Working. Service worker is cache-first for the app shell, so **every change to `index.html` needs a `CACHE_NAME` bump in `sw.js`** (now `reay-budget-v22`). |
 | Database | 5 categories, 45 active budget lines, 4 goals, 2 months (**November 2026** `start_date 2026-10-23` = baseline; **December 2026** `start_date 2026-11-25` = first live month; the three empty test months and their 120 overrides were deleted on 28 Nov), **0 actuals entered**. Bank tables exist and are empty; `ob_transaction_mappings` gained `month_id` and a unique key on `transaction_id` by migration. |
 
 ### Built, awaiting first real run
@@ -61,6 +61,21 @@ Expect `200`. Open it in the browser pane and you should see the Reay Family log
 | Statement import (`/api/ob-import`, Banking tab) | Parser unit-tested on a Lloyds-format sample (quoted fields, debit/credit columns, duplicate lines, bad rows, single-amount variant). Deployed 28 Nov 2026: live page serves the import card, the route answers 401 without a token. **Not yet exercised with a real export.** |
 | Categoriser (`api/_categorise.js`) | Shared by import and the parked API pull. `claude-opus-5-5`, low effort, server-side fallbacks, auto-confirm at ≥ 0.9. Falls back to null mappings (source `pending`) when Claude is unavailable so rows still appear for manual review. Untested live. |
 | Review flow (`/api/ob-confirm`) | Rewritten; the page now sends `mappingId` (it used to send `mapping_id`, which the route never read, so Confirm/Skip had never worked). Per-row budget-line picker added; "undo" on confirmed rows. Untested live. |
+
+### First real import (28 Nov 2026, evening)
+Jarryd imported the Lloyds export for 23 Oct to 27 Nov: **286 transactions**, all parsed, filed into November 2026 (248) and December 2026 (38). The matcher ran to completion server-side even though the tab was left (about 3 minutes). Result: 27 confirmed automatically (direct debits with obvious payees, card payments), ~130 given a suggestion for review, ~127 with no suggestion. Actuals for 19 lines were filled (£7,695). Findings from the real data:
+- **"Credit Card Payments" is real, not double counting.** The current account statement only shows payments to the three cards (two Halifax, one Amex); the cards' own spending is not on it. So the itemised lines (Food, Petrol…) are debit-card and direct spend only, and the £3,500 line is the household's main variable spend. Section 6's note is superseded.
+- Income needs a human the first time: "SALARIES" on the 25th is Charlie; "REAY J" at month end is Jarryd (an £11,950 credit on 30 Oct is probably his pay plus something else: Jarryd to confirm). Many small credits labelled C REAY / CHARLIE REAY are transfers between their own accounts, not income.
+- Internal transfers (type TFR / FPO to REAY names) made up most of the "no suggestion" rows; they need Skip, once.
+- Finance DDs with non-obvious names (ALPHERA = VW finance, STELLANTIS = Vauxhall) were missed or low confidence: exactly what the rules table fixes.
+
+### Built 28 Nov 2026 (third build): learned rules and resumable matching
+| Area | Status |
+|---|---|
+| **Descriptor rules** (`ob_descriptor_rules`, `normaliseDescription()` in `api/_categorise.js`) | Every Confirm writes a rule (normalised description → line), every Skip writes an ignore rule, an undo deletes the rule; Claude's own ≥ 0.9 matches also become rules (source `ai`) and the 27 existing ones were backfilled. Rules are applied before Claude is asked (confidence 1, confirmed or ignored straight away) and the known payees are shown to Claude as examples for similar descriptions. Normalisation drops any token containing a digit, so "AMAZON* BB6R95HY4" and "C REAY 14NOV26" collapse to stable keys. |
+| **Resumable matching** | `ob-import` categorises at most 6 batches (120 rows) per request and returns `remaining`; the page keeps calling `{ continueMatching: true }` until 0, shows "stay on this tab", and offers "Finish matching (N not yet matched)" if the user did leave. |
+| Income guard | Claude never auto-confirms an Income line and income never becomes an AI rule: on the first import it had confirmed REAY-to-REAY transfers as Charlie's salary and rewritten the income budgets. Those 18 confirmations were reverted, the income actuals and overrides cleared; Jarryd confirms income rows by hand (his own confirmations do create rules). |
+| Categoriser brief | Now knows: Charlie's salary is the SALARIES credit near the 25th, Jarryd's arrives at month end, REAY-to-REAY transfers are neither spending nor income, card payments go to Credit Card Payments. |
 
 ### Built 28 Nov 2026 (second build), awaiting first real run
 | Area | Status |
@@ -82,7 +97,7 @@ Expect `200`. Open it in the browser pane and you should see the Reay Family log
 | Vercel | team `team_t8LHg59LvFIQ8Tb4pAC3fJSe`, project `reay-family-budget` (prj_nicsl2NGkbCzohBpKX6pTjZHLCSk). The Vercel MCP can list deployments but is **forbidden from listing env vars**; `vercel env ls` from the CLI is logged into a different scope. Check env vars in the Vercel dashboard. |
 | Vercel env vars known set | `ANTHROPIC_API_KEY` (proven). `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` presumed set (`ob-status` returns a clean 401 rather than a crash). `ENABLEBANKING_*` and `CRON_SECRET` **not set**. |
 | Daily cron | `vercel.json` schedules `GET /api/ob-pull` at 06:00 UTC. Harmless until a bank connection exists. |
-| Tables added 28 Nov | `budget_debts`, `month_plans` (migration `budget_debts_and_month_plans`), `month_oneoffs` (migration `month_oneoffs`); all RLS `reay_family_only`. |
+| Tables added 28 Nov | `budget_debts`, `month_plans` (migration `budget_debts_and_month_plans`), `month_oneoffs` (migration `month_oneoffs`), `ob_descriptor_rules` (migration `ob_descriptor_rules`); all RLS `reay_family_only`. |
 | Project skills | `.claude/skills/supabase` and `.claude/skills/supabase-postgres-best-practices` load automatically. `.claude/launch.json` defines a `static` preview server (`npx http-server` on port 3000) for the browser pane. |
 
 ---
@@ -136,7 +151,7 @@ Each item has a "done when" so the next session can pick one and finish it.
 **P1 — make the budget usable day to day**
 - [ ] **Clean the budget lines** with Jarryd (section 6). Done when: category totals are agreed, the plan is not in deficit, and `DESKTOP_CONTEXT.md` matches the DB.
 - [ ] **Add/edit/retire budget lines in the UI.** Needs: add line to a category, rename, change master amount, deactivate (`is_active = false`, keep history), reorder. Respect `is_locked`. Done when: Jarryd can load a Home-project debit-order table without Claude touching the DB.
-- [ ] **Descriptor → line rules** (`ob_descriptor_rules`: pattern → `item_id`, learned from confirmations). The categoriser consults rules before asking Claude; confirming a row offers "always map this payee here". Done when: a second month's import of the same direct debits needs no review.
+- [x] **Descriptor → line rules** built 28 Nov 2026 (see section 2). Still to prove: a second month's import of the same direct debits needs no review. Follow-up: a small "Rules" list in the Banking tab to see and delete rules.
 - [x] **Plan tab** built 28 Nov 2026 (see section 2). Follow-ups once it has run on real data: show the confirmed plan's headline on the Dashboard; let a confirmed plan be reopened safely (would need to reverse the applied goal/debt changes); "mark transfer done" per allocation if confirming before the money moves turns out to be the wrong moment.
 - [ ] Payday-month awareness in the import: show which budget month each pending row will land in, and warn when an export contains nothing after the cut-off.
 
@@ -164,7 +179,7 @@ Totals from `budget_items` (master amounts, before any per-month override):
 | **Surplus** | **−£4,977.13** |
 
 Things in the data that look like mistakes or need a decision (raise with Jarryd, do not "fix" silently):
-- `Credit Card Payments` £3,500 under Variable almost certainly double counts card spending that is also itemised (Food, Travel, Petrol…). Either it is the only spend line, or it should go. This matters for the import too: a card payment on the Lloyds statement should probably be Skipped if the card's own spending is what gets itemised.
+- ~~`Credit Card Payments` £3,500 double counts~~ **Resolved by the first import:** the statement shows only the payments to the cards (about £3,970 in the November month across two Halifax cards and an Amex), not the card spending itself, so the line is genuine and the itemised lines are debit-card/direct spend. The deficit question is therefore about the card spending behind that line, which only the card statements (or the Plan tab's debt balances) can show.
 - `Doggy Day Care` (Pets) is £128.30, identical to `Charlie Hair`, which looks like a copy-paste. The April seed had Doggy Day Care at £100.
 - `Charlie Hair` sits under Variable; the April docs had it under Pets. `Insurance` (Pets, £35) and `Vet Success` were under Fixed in April.
 - `Goals Funding` is now £2,000 (was £400) and `Savings Transfer` £800 is gone; `Mav Investment` £100 is new.
