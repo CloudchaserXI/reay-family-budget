@@ -25,6 +25,28 @@ The stored budget plan has drifted from the April seed and, as stored, runs abou
 
 ---
 
+## 0b. What each tab is for (settled 28 Nov 2026)
+
+One job per tab; anything that duplicates another tab gets removed.
+
+| Tab | Job | Inputs it owns | Status |
+|---|---|---|---|
+| **Banking** | The inbox: import statements, decide what each line is. | Confirm / Skip / new line; the decisions become rules. | Working. The duplicate "Monthly Budget Summary" table was removed on 28 Nov. |
+| **Budget** | The plan, line by line, and how each line is tracking this month. The only place the plan is edited. | Standing amounts, this-month overrides, add / rename / retire lines, add months, ad-hoc income, manual (cash) amounts. | Reworked 28 Nov. |
+| **Plan** | The monthly decision and the mid-month check-in. | Debts, one-offs, the AI plan (edit, confirm). | Built 28 Nov, not yet run on real data. |
+| **Goals** | The destinations: targets, grades, balances, withdrawals. | Goals; balances move when a plan is confirmed or a withdrawal is recorded. | The old AI savings panel was removed on 28 Nov (the Plan tab does that job). |
+| **History** | Closed months side by side. | None. | Works off actuals; will become useful from the second closed month. |
+| **Dashboard** | Should be "today": where the month stands and what needs doing. | None. | **Gap:** it still shows the *plan* only (budget by category, top items by budget). It needs reworking into: days into the month, spent vs plan, left to spend, income so far, pending review count, plan status, confirmed plan headline, one-offs still due. Not started. |
+
+**Actuals model (changed 28 Nov):** `month_actuals.actual_amount` = sum of confirmed, non-ignored bank lines for the month and line + `manual_amount`. It is recomputed from the mappings on every decision (`recomputeActual()`), never incremented, so undo, re-import and manual edits cannot drift. The Budget tab edits only `manual_amount`. All 28 existing actuals were rebuilt from the mappings on 28 Nov.
+
+**Months are created automatically:** a statement import creates budget months forward as far as its newest line (`ensureMonthsThrough()`, same payday rule and budget carry-forward as "+ Add month"), so a January export no longer needs a button press first.
+
+**Open design decisions (Jarryd):**
+1. **Card spending.** The current account only shows the payments to the three cards (~£3,970 in the November month, about 40% of outgoings), not what was bought. Either accept "Credit Card Payments" as one lump, or import the card statements too: then card purchases get itemised into Food / Travel / etc., and the payment lines on both sides become transfers to skip (the "Credit Card Payments" line retires). The parser already copes with a date / description / amount layout; card exports need a sign flip and an account label, about an hour of work plus a change to the Credit Card Payments rule.
+2. **Savings reconciliation.** Goal balances are moved by plan confirmations, but nothing checks them against the real savings account. A monthly "savings balance" entry (one number) on the Goals or Plan tab would show unallocated or over-allocated money. Cheap to add.
+3. **Dashboard rework** as above. Medium.
+
 ## 1. Read this first (one minute)
 
 - **What it is:** a family budget app. One `index.html` (React 18 via ESM CDN, no build step) + a handful of Vercel serverless functions in `api/` + a Supabase Postgres database. Live at **https://reay-family-budget.vercel.app**. Installable as a phone app ("Maverick").
@@ -52,7 +74,7 @@ Expect `200`. Open it in the browser pane and you should see the Reay Family log
 | Login (Supabase Auth email/password) | Working. Demo mode button also present. |
 | Dashboard, Budget (enter actuals per month), History, Goals, Privacy page | Deployed; page renders with no console errors; module script parses cleanly. Not clicked through while logged in during the review (Claude has no password). |
 | AI Savings Suggestion panel (`/api/ai-savings`) | **Working live.** `ANTHROPIC_API_KEY` is set in Vercel (confirmed by a real round-trip). Uses `claude-haiku-4-5-20251001`. |
-| PWA: manifest, icons, service worker | Working. Service worker is cache-first for the app shell, so **every change to `index.html` needs a `CACHE_NAME` bump in `sw.js`** (now `reay-budget-v26`). |
+| PWA: manifest, icons, service worker | Working. Service worker is cache-first for the app shell, so **every change to `index.html` needs a `CACHE_NAME` bump in `sw.js`** (now `reay-budget-v27`). |
 | Database | 5 categories, 45 active budget lines, 4 goals, 2 months (**November 2026** `start_date 2026-10-23` = baseline; **December 2026** `start_date 2026-11-25` = first live month; the three empty test months and their 120 overrides were deleted on 28 Nov), **0 actuals entered**. Bank tables exist and are empty; `ob_transaction_mappings` gained `month_id` and a unique key on `transaction_id` by migration. |
 
 ### Built, awaiting first real run

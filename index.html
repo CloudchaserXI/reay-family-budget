@@ -358,7 +358,10 @@ function Budget({d,session}){
   const txFor=itemId=>mid?obMappings.filter(m=>m.month_id===mid&&m.item_id===itemId&&m.confirmed&&!m.ignored).map(m=>({m,tx:obTransactions.find(t=>t.id===m.transaction_id)})).filter(x=>x.tx).sort((a,b)=>a.tx.transaction_date<b.tx.transaction_date?1:-1):[];
 
   const run=async fn=>{setSaving(true);try{await fn();await refresh();}catch(err){alert(err.message||'Something went wrong');}finally{setSaving(false);}};
-  const saveActual=itemId=>run(async()=>{if(!mid)return;const{error}=await sb.from('month_actuals').upsert({month_id:mid,item_id:itemId,actual_amount:parseFloat(editVal)||0},{onConflict:'month_id,item_id'});if(error)throw error;setEditActualKey(null);});
+  // Manual amount sits on top of the bank lines: actual = bank sum + manual. Bank sum is recomputed server-side on every decision, client-side here.
+  const bankSum=itemId=>txFor(itemId).reduce((s,x)=>s+Math.abs(parseFloat(x.tx.amount)||0),0);
+  const getManual=itemId=>{if(!mid)return 0;const a=actuals.find(a=>a.month_id===mid&&a.item_id===itemId);return a?parseFloat(a.manual_amount)||0:0;};
+  const saveActual=itemId=>run(async()=>{if(!mid)return;const manual=parseFloat(editVal)||0;const{error}=await sb.from('month_actuals').upsert({month_id:mid,item_id:itemId,manual_amount:manual,actual_amount:Math.round((bankSum(itemId)+manual)*100)/100},{onConflict:'month_id,item_id'});if(error)throw error;setEditActualKey(null);});
   const saveBudget=itemId=>run(async()=>{if(!mid)return;const{error}=await sb.from('month_budgets').upsert({month_id:mid,item_id:itemId,budget_amount:parseFloat(editVal)||0},{onConflict:'month_id,item_id'});if(error)throw error;setEditBudgetKey(null);});
   // Standing amount: the master figure every future month starts from (and this month's override).
   const saveStanding=itemId=>run(async()=>{const amt=parseFloat(editVal)||0;const{error}=await sb.from('budget_items').update({budget_amount:amt}).eq('id',itemId);if(error)throw error;if(mid)await sb.from('month_budgets').upsert({month_id:mid,item_id:itemId,budget_amount:amt},{onConflict:'month_id,item_id'});setEditBudgetKey(null);});
@@ -478,7 +481,7 @@ function Budget({d,session}){
           ...catItems.map(item=>{
             const budget=getBudget(item.id),actual=getActual(item.id),isIncome=cat.name==='Income';
             const left=actual!=null?(isIncome?actual-budget:budget-actual):null;
-            const txs=txFor(item.id);
+            const txs=txFor(item.id);const manual=getManual(item.id);
             const isEditB=editBudgetKey===item.id,isEditN=editNameKey===item.id,isEditA=editActualKey===item.id,showTx=openTx===item.id;
             return React.createElement('div',{key:item.id,className:'group'},
               React.createElement('div',{className:'flex items-center px-5 py-2.5 gap-2 hover:bg-slate-50/80'},
@@ -495,13 +498,13 @@ function Budget({d,session}){
                   :React.createElement('div',{className:'w-24 text-right text-sm text-slate-500'},gbp2(budget)),
                 mid&&(isEditA
                   ?React.createElement('div',{className:'flex items-center justify-end gap-1'},
-                      React.createElement('input',{type:'number',step:'0.01',className:'w-20 border border-slate-300 rounded-lg px-2 py-1 text-sm text-right',value:editVal,onChange:e=>setEditVal(e.target.value),onKeyDown:e=>{if(e.key==='Enter')saveActual(item.id);if(e.key==='Escape')setEditActualKey(null)},autoFocus:true}),
+                      React.createElement('input',{type:'number',step:'0.01',title:txs.length?'Manual amount added on top of the bank lines':'Manual amount',placeholder:txs.length?'+ manual':'amount',className:'w-20 border border-slate-300 rounded-lg px-2 py-1 text-sm text-right',value:editVal,onChange:e=>setEditVal(e.target.value),onKeyDown:e=>{if(e.key==='Enter')saveActual(item.id);if(e.key==='Escape')setEditActualKey(null)},autoFocus:true}),
                       React.createElement('button',{onClick:()=>saveActual(item.id),disabled:saving,className:'text-slate-700 font-bold text-sm px-1'},'✓'),
                       React.createElement('button',{onClick:()=>setEditActualKey(null),className:'text-slate-400 text-xs px-1'},'✕')
                     )
                   :React.createElement('div',{className:'w-24 text-right text-sm flex items-center justify-end gap-1'},
                       txs.length>0&&React.createElement('button',{onClick:()=>setOpenTx(showTx?null:item.id),title:txs.length+' bank line'+(txs.length===1?'':'s')+' — click to see them',className:'text-[10px] font-semibold px-1.5 py-0.5 rounded-full '+(showTx?'bg-navy-800 text-white':'bg-slate-100 text-slate-500 hover:bg-slate-200')},txs.length),
-                      React.createElement('span',{onClick:()=>{if(txs.length)setOpenTx(showTx?null:item.id);else{setEditActualKey(item.id);setEditVal(actual??'');}},title:txs.length?'From bank lines':'Click to enter manually',className:'cursor-pointer rounded-lg px-2 py-1 hover:bg-slate-100 '+(actual==null?'text-slate-300':(!isIncome&&actual>budget?'text-red-600 font-semibold':'text-slate-800 font-semibold'))},actual==null?'—':gbp2(actual))
+                      React.createElement('span',{onClick:()=>{if(txs.length)setOpenTx(showTx?null:item.id);else{setEditActualKey(item.id);setEditVal(manual||'');}},title:txs.length?'From bank lines'+(manual?' plus '+gbp2(manual)+' manual':''):'Click to enter manually (cash)',className:'cursor-pointer rounded-lg px-2 py-1 hover:bg-slate-100 '+(actual==null?'text-slate-300':(!isIncome&&actual>budget?'text-red-600 font-semibold':'text-slate-800 font-semibold'))},actual==null?'—':gbp2(actual))
                     )),
                 mid&&React.createElement('div',{className:'w-20 text-right text-xs hidden sm:block '+(left==null?'text-slate-300':(left>=0?'text-emerald-600':'text-red-600'))},left==null?'':gbp(left)),
                 !item.is_locked&&React.createElement('button',{onClick:()=>retireItem(item),className:'text-slate-300 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-opacity ml-1 text-xs',title:'Retire this line'},'retire')
@@ -515,7 +518,7 @@ function Budget({d,session}){
                 )),
                 React.createElement('div',{className:'flex justify-between text-xs text-slate-400 pt-1'},
                   React.createElement('span',null,'Undo sends a line back to the Banking review list.'),
-                  React.createElement('button',{onClick:()=>{setOpenTx(null);setEditActualKey(item.id);setEditVal(actual??'');},className:'hover:text-slate-600 underline'},'set figure manually')
+                  React.createElement('button',{onClick:()=>{setOpenTx(null);setEditActualKey(item.id);setEditVal(manual||'');},className:'hover:text-slate-600 underline'},manual?'manual extra: '+gbp2(manual)+' (edit)':'add a manual amount (cash)')
                 )
               )
             );
@@ -813,9 +816,8 @@ function Goals({d}){
   );
 
   return React.createElement('div',{className:'space-y-6 fade-in'},
-    React.createElement(AISavingsPanel,{d}),
     React.createElement('div',{className:'flex items-center justify-between'},
-      React.createElement('div',null,React.createElement('h2',{className:'text-xl font-bold text-slate-800'},'Goals'),React.createElement('p',{className:'text-slate-400 text-sm mt-0.5'},'Savings targets & progress')),
+      React.createElement('div',null,React.createElement('h2',{className:'text-xl font-bold text-slate-800'},'Goals'),React.createElement('p',{className:'text-slate-400 text-sm mt-0.5'},'Savings targets & progress · monthly allocations are decided on the Plan tab')),
       !showNew&&!editingId&&React.createElement('button',{onClick:openNew,className:'bg-navy-800 text-white text-sm font-medium px-4 py-2 rounded-xl hover:bg-navy-900 shadow-sm'},'+ Add Goal')
     ),
     React.createElement('div',{className:'bg-navy-800 text-white rounded-2xl p-5'},
@@ -1092,35 +1094,6 @@ function Banking({d,session}){
         React.createElement('div',null,React.createElement('p',{className:'text-emerald-800 text-sm font-medium'},'✓ Bank connected'),React.createElement('p',{className:'text-emerald-600 text-xs mt-1'},'Last updated: '+(obStatus.lastPullAt?new Date(obStatus.lastPullAt).toLocaleDateString():'pending'))),
         React.createElement('button',{onClick:()=>{if(confirm('Disconnect?')){fetch('/api/ob-disconnect',{method:'POST',headers:{Authorization:'Bearer '+session.access_token}}).then(()=>window.location.reload());}},className:'text-red-600 hover:text-red-700 text-sm font-medium'},'Disconnect')
       ):null,
-      React.createElement('div',{className:'bg-white border border-slate-200 rounded-lg overflow-hidden'},
-        React.createElement('div',{className:'px-5 py-4 border-b border-slate-200'},React.createElement('h3',{className:'text-lg font-bold text-slate-800'},'📊 Monthly Budget Summary'),selectedMonth&&React.createElement('p',{className:'text-xs text-slate-400 mt-0.5'},selectedMonth.month_label+' · lines with spending recorded')),
-        React.createElement('table',{className:'w-full text-sm'},
-          React.createElement('thead',null,
-            React.createElement('tr',{className:'border-b border-slate-200 bg-slate-50'},
-              React.createElement('th',{className:'text-left px-5 py-3 font-semibold text-slate-700'},'Item'),
-              React.createElement('th',{className:'text-right px-5 py-3 font-semibold text-slate-700'},'Actual'),
-              React.createElement('th',{className:'text-right px-5 py-3 font-semibold text-slate-700'},'Budget'),
-              React.createElement('th',{className:'text-right px-5 py-3 font-semibold text-slate-700'},'Remaining')
-            )
-          ),
-          React.createElement('tbody',null,
-            ...Object.entries(items.reduce((acc,item)=>{const actual=actuals.find(a=>a.month_id===selectedMonth?.id&&a.item_id===item.id);const override=monthBudgets.find(mb=>mb.month_id===selectedMonth?.id&&mb.item_id===item.id);if(actual){const cat=categories.find(c=>c.id===item.category_id)?.name||'Other';if(!acc[cat])acc[cat]=[];acc[cat].push({item,actual:parseFloat(actual.actual_amount)||0,budget:parseFloat(override?override.budget_amount:item.budget_amount)||0});}return acc},{})).flatMap(([cat,catItems])=>[
-              React.createElement('tr',{key:'cat-'+cat,className:'border-b border-slate-200 bg-slate-50 font-semibold'},
-                React.createElement('td',{className:'px-5 py-3 text-slate-800'},cat),
-                React.createElement('td',{className:'text-right px-5 py-3 text-slate-800'},gbp(catItems.reduce((s,i)=>s+i.actual,0))),
-                React.createElement('td',{className:'text-right px-5 py-3 text-slate-800'},gbp(catItems.reduce((s,i)=>s+i.budget,0))),
-                React.createElement('td',{className:`text-right px-5 py-3 ${catItems.reduce((s,i)=>s+i.actual,0)<=catItems.reduce((s,i)=>s+i.budget,0)?'text-emerald-600':'text-red-600'}`},gbp(Math.abs(catItems.reduce((s,i)=>s+(i.budget-i.actual),0))))
-              ),
-              ...catItems.map(({item,actual,budget})=>React.createElement('tr',{key:'item-'+item.id,className:'border-b border-slate-100 hover:bg-slate-50'},
-                React.createElement('td',{className:'px-5 py-2.5 text-slate-700 pl-10'},item.name),
-                React.createElement('td',{className:'text-right px-5 py-2.5 text-slate-600'},gbp(actual)),
-                React.createElement('td',{className:'text-right px-5 py-2.5 text-slate-600'},gbp(budget)),
-                React.createElement('td',{className:`text-right px-5 py-2.5 ${actual<=budget?'text-emerald-600':'text-red-600'}`},gbp(Math.abs(budget-actual)))
-              ))
-            ])
-          )
-        )
-      ),
       pendingMappings.length>0?React.createElement('div',{className:'bg-blue-50 border border-blue-200 p-4 rounded-lg'},React.createElement('p',{className:'text-blue-800 text-sm font-medium'},'📋 '+pendingMappings.length+' transaction'+(pendingMappings.length===1?'':'s')+' waiting for review. Pick a budget line where needed, then Confirm; Skip anything that is not spending (transfers between your own accounts, refunds). Every decision is remembered: the same payee is matched or skipped automatically next time.')):React.createElement('div',{className:'bg-slate-50 border border-slate-200 p-4 rounded-lg'},React.createElement('p',{className:'text-slate-600 text-sm'},txnsToUse.length?'All transactions confirmed.':'No transactions yet. Import a statement above.')),
       pendingMappings.length>0&&Object.entries(pendingByItem).map(([itemId,txns])=>React.createElement('div',{key:itemId,className:'bg-white border border-slate-200 rounded-lg overflow-hidden'},
         React.createElement('div',{className:'bg-slate-50 px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-3'},React.createElement('p',{className:'font-semibold text-slate-800'},(itemId==='unmapped'?'Needs a budget line':'Suggested: '+lineName(itemId))+' ('+txns.length+')'),itemId!=='unmapped'&&txns.length>1&&React.createElement('button',{onClick:()=>confirmGroup(itemId,txns),disabled:busyGroup===itemId,className:'bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-3 py-1.5 rounded-lg text-xs font-medium'},busyGroup===itemId?'Confirming…':'✓ Confirm all '+txns.length)),

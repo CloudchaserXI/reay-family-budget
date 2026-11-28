@@ -1,4 +1,4 @@
-import { createSupabase, verifyUser, monthIdFor } from './_enablebanking.js';
+import { createSupabase, verifyUser, monthIdFor, ensureMonthsThrough } from './_enablebanking.js';
 import { parseStatementCsv } from './_statement.js';
 import { categoriseTransactions } from './_categorise.js';
 
@@ -32,10 +32,9 @@ export default async function handler(req, res) {
       return res.status(400).json({ error: parsed.errors[0] || 'No transactions found in file', warnings: parsed.errors });
     }
 
-    const { data: months } = await sb
-      .from('budget_months')
-      .select('id, month_label, month_date, start_date')
-      .order('month_date', { ascending: true });
+    // Create budget months forward as far as the newest line in the file.
+    const newest = parsed.rows.reduce((m, r) => (r.date > m ? r.date : m), '');
+    const months = await ensureMonthsThrough(sb, newest);
     if (!months?.length) return res.status(400).json({ error: 'No budget months exist yet. Add a month first.' });
 
     let skipped = 0;

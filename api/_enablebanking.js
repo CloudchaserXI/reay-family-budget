@@ -84,24 +84,90 @@ export async function verifyUser(sb, req) {
   return data.user.id;
 }
 
-// Adds `delta` (negative to remove) to the actual spend for one budget line in
-// one month. month_actuals is keyed on (month_id, item_id) with `actual_amount`.
-export async function adjustActual(sb, monthId, itemId, delta) {
-  if (!monthId || !itemId || !delta) return;
+// Recomputes a line's actual for a month: the sum of its confirmed, non-ignored
+// bank lines plus any manual amount (cash, corrections). Idempotent, so calling
+// it twice, or after an undo, can never drift or double count. The `delta`
+// argument is accepted for old call sites and ignored.
+export async function recomputeActual(sb, monthId, itemId) {
+  if (!monthId || !itemId) return;
+  const { data: rows, error } = await sb
+    .from('ob_transaction_mappings')
+    .select('ob_transactions(amount)')
+    .eq('month_id', monthId)
+    .eq('item_id', itemId)
+    .eq('confirmed', true)
+    .eq('ignored', false);
+  if (error) throw error;
+  const bank = Math.round((rows || []).reduce((s, m) => s + Math.abs(parseFloat(m.ob_transactions?.amount) || 0), 0) * 100) / 100;
   const { data: existing } = await sb
     .from('month_actuals')
-    .select('actual_amount')
+    .select('manual_amount')
     .eq('month_id', monthId)
     .eq('item_id', itemId)
     .maybeSingle();
-  const current = parseFloat(existing?.actual_amount) || 0;
-  const { error } = await sb
+  const manual = parseFloat(existing?.manual_amount) || 0;
+  const { error: upErr } = await sb
     .from('month_actuals')
-    .upsert(
-      { month_id: monthId, item_id: itemId, actual_amount: Math.max(0, current + delta) },
-      { onConflict: 'month_id,item_id' }
-    );
-  if (error) throw error;
+    .upsert({ month_id: monthId, item_id: itemId, actual_amount: bank + manual, manual_amount: manual }, { onConflict: 'month_id,item_id' });
+  if (upErr) throw upErr;
+  return bank + manual;
+}
+export const adjustActual = (sb, monthId, itemId) => recomputeActual(sb, monthId, itemId);
+
+// Payday rule shared with the page: the 25th of the previous calendar month, or
+// the Friday before when that is a weekend.
+function paydayFor(year, monthIndex) {
+  const d = new Date(Date.UTC(year, monthIndex, 25));
+  const dow = d.getUTCDay();
+  if (dow === 6) d.setUTCDate(24);
+  else if (dow === 0) d.setUTCDate(23);
+  return d.toISOString().slice(0, 10);
+}
+
+// Makes sure budget months exist to cover `dateStr`, creating them forward one
+// at a time from the latest month (same rules as "+ Add month" on the Budget
+// page: standing amounts copied in, non-income overrides carried forward).
+// Returns the full sorted month list.
+export async function ensureMonthsThrough(sb, dateStr) {
+  const load = () => sb.from('budget_months').select('id, month_label, month_date, start_date').order('month_date', { ascending: true });
+  let { data: months } = await load();
+  if (!months?.length || !dateStr) return months || [];
+  let guard = 0;
+  while (guard++ < 24) {
+    const last = months[months.length - 1];
+    const d = new Date(last.month_date + 'T00:00:00Z');
+    const ny = d.getUTCMonth() === 11 ? d.getUTCFullYear() + 1 : d.getUTCFullYear();
+    const nm = (d.getUTCMonth() + 1) % 12;
+    const nextStartIso = (() => {
+      // previous calendar month of (ny, nm)
+      const py = nm === 0 ? ny - 1 : ny;
+      const pm = nm === 0 ? 11 : nm - 1;
+      return paydayFor(py, pm);
+    })();
+    if (dateStr < nextStartIso) break; // date falls inside the current latest month
+    const label = new Date(Date.UTC(ny, nm, 1)).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+    const monthDate = `${ny}-${String(nm + 1).padStart(2, '0')}-01`;
+    const { data: created, error } = await sb
+      .from('budget_months')
+      .insert({ month_label: label, month_date: monthDate, start_date: nextStartIso, notes: 'Created automatically by a statement import.' })
+      .select('id, month_label, month_date, start_date')
+      .single();
+    if (error) throw error;
+    const [{ data: items }, { data: cats }, { data: prevOv }] = await Promise.all([
+      sb.from('budget_items').select('id, budget_amount, category_id').eq('is_active', true),
+      sb.from('budget_categories').select('id, name'),
+      sb.from('month_budgets').select('item_id, budget_amount').eq('month_id', last.id),
+    ]);
+    const incomeId = (cats || []).find((c) => c.name === 'Income')?.id;
+    const entries = (items || []).map((it) => {
+      const prev = (prevOv || []).find((o) => o.item_id === it.id);
+      const amount = it.category_id !== incomeId && prev ? parseFloat(prev.budget_amount) : parseFloat(it.budget_amount) || 0;
+      return { month_id: created.id, item_id: it.id, budget_amount: amount };
+    });
+    if (entries.length) await sb.from('month_budgets').upsert(entries, { onConflict: 'month_id,item_id' });
+    ({ data: months } = await load());
+  }
+  return months || [];
 }
 
 // Picks the budget month a transaction date falls in. Budget months run payday
