@@ -1,7 +1,7 @@
 # Reay Family Budget — Project Context
 
-> Created via Claude Cowork mode on 27 April 2026 · Schema section refreshed 28 November 2026  
-> Live status and backlog live in `HANDOFF.md`.
+> First written 27 April 2026 · Schema and workflow sections refreshed 28 November 2026  
+> Live status and backlog live in `HANDOFF.md`. The project is worked on in Claude Code inside the Claude desktop app.
 
 ---
 
@@ -29,10 +29,16 @@ In short: the app is deployed and working at https://reay-family-budget.vercel.a
 ```
 Budget Tool/
 ├── index.html          ← The entire web app (React via CDN, no bundler)
-├── vercel.json         ← Vercel SPA routing config
-├── package.json        ← Minimal marker (no actual npm deps — CDN only)
-├── CONTEXT.md          ← This file
-└── Budget - Cadet Meadow Project.xlsm  ← Original Excel file (keep for reference)
+├── sw.js               ← Service worker (bump CACHE_NAME on every index.html change)
+├── manifest.json, icons/, icon.svg  ← PWA
+├── api/                ← Vercel serverless functions (open banking, AI proxy)
+├── vercel.json         ← SPA rewrite + daily cron
+├── package.json        ← supabase-js for the api/ functions only
+├── HANDOFF.md          ← Live status, backlog, conventions (read first)
+├── CONTEXT.md          ← This file: stack, schema, how it works
+├── DESKTOP_CONTEXT.md  ← Read live by the Claude Desktop "Home" project
+├── FEATURES.md, OPEN_BANKING_SETUP.md
+└── Budget - Cadet Meadow Project.xlsx  ← Original Excel file (keep for reference)
 ```
 
 ---
@@ -180,16 +186,9 @@ Savings goals.
 
 ## Vercel Deployment
 
-**Team ID:** `team_t8LHg59LvFIQ8Tb4pAC3fJSe`  
-**Org slug:** see Vercel dashboard
+**Team ID:** `team_t8LHg59LvFIQ8Tb4pAC3fJSe` · **Project:** `reay-family-budget`
 
-`vercel.json` is configured for SPA routing (all paths → index.html).
-
-To deploy manually:
-```bash
-npx vercel --prod
-```
-Or connect the folder to a Vercel project via the Vercel dashboard (Import from local / GitHub).
+Vercel is connected to the GitHub repo `CloudchaserXI/reay-family-budget`. Every push to `master` deploys to production automatically; there is nothing to run by hand. Environment variables are managed in the Vercel dashboard (the Vercel MCP cannot list them for this project).
 
 ---
 
@@ -236,24 +235,16 @@ Or connect the folder to a Vercel project via the Vercel dashboard (Import from 
 
 ---
 
-## How to Develop Locally
+## How to Work on It
 
-Since there's no build step:
+Everything happens in Claude Code inside the Claude desktop app (Code tab), with the Supabase and Vercel MCP connectors attached. There is no build step and no local toolchain to install.
 
-```bash
-# Option 1: Python simple server
-cd "Budget Tool"
-python -m http.server 3000
-# Open http://localhost:3000
+- **Front end:** edit `index.html`, bump `CACHE_NAME` in `sw.js`, commit, push. Vercel deploys in under a minute.
+- **Preview before pushing:** Claude's built-in browser pane can open `index.html` directly, or serve the folder with `npx http-server . -p 3000` and open http://localhost:3000. The page talks to the live Supabase database either way.
+- **API routes** (`api/*.js`) only run on Vercel. Test them against the live URL with `curl` after a push.
+- **Database:** use the Supabase MCP (`execute_sql`, `apply_migration` for DDL, `get_advisors` after schema changes) against project `pajlrdnhldmixcxbfqis`.
 
-# Option 2: Node http-server
-npx http-server . -p 3000 -o
-
-# Option 3: VS Code Live Server extension
-# Right-click index.html → Open with Live Server
-```
-
-The app reads/writes directly to the live Supabase database. For a dev/prod split, create a second Supabase project and swap the URL/key.
+There is no dev/prod split: the app always reads and writes the live database.
 
 ---
 

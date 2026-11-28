@@ -1,8 +1,22 @@
-# Reay Family Budget — Handoff
+# Reay Family Budget — Status and Handoff
 
-> For the next Claude Code session on this repo (written for a hand-over from Fable to Opus, but model-agnostic).
+> The live status document for this repo. Read it at the start of every Claude Code session, and update the relevant section (and the date) when you change the state.
 > Written 28 November 2026 after a full review. Everything under "Verified state" was checked on that date, not assumed.
-> Keep this file current: when you finish a piece of work, update the relevant section and the date above.
+> Where the work happens: **Claude Code in the Claude desktop app (Code tab)**, on Windows with PowerShell, with the Supabase and Vercel MCP connectors attached. Nothing needs VS Code or any other editor. A session may switch model (this review was done on Fable, implementation is expected on Opus); the repo does not care.
+
+---
+
+## 0. Where we are, where we need to get to
+
+**Where we are.** A working, deployed budget app that nobody has entered data into yet. Login, dashboard, budget entry, history, goals and the AI savings suggestion all work on the live site. The database holds a budget plan (45 lines) that has drifted from the April seed and, as stored, runs about £4,977 a month in deficit, which means the lines need a tidy-up before the numbers mean anything. Months in the app stop at June 2026. No actual spending has ever been recorded.
+
+**Open banking, honestly.** It has failed twice and is unproven a third time. TrueLayer only ever gave sandbox access; GoCardless Bank Account Data was built and deployed and then turned out to be closed to new signups; Enable Banking is coded and deployed but has never been activated (no account, no keys), and the review on 28 Nov found enough bugs in the untested path to show it had never run. The code is now in a plausible state, but nothing about it is verified against Halifax. Treat it as parked, not nearly done.
+
+**Where we need to get to**, in order:
+1. A budget that matches reality: lines agreed with Jarryd, months rolled forward to the current payday month, and a habit of entering actuals (or importing them).
+2. Budget lines editable in the app, so debit-order changes from the Home project land without SQL.
+3. Actuals filled from the bank. Two routes: (a) activate Enable Banking, or (b) import Halifax CSV statement exports and map them with the same rules and categoriser. Route (b) has no third-party gate, reuses the `ob_*` tables and the matching code, and gets to "actuals from the bank" in one session. Recommendation: do (b) first and keep (a) parked until (b) proves the mapping flow. Jarryd decides.
+4. The AI monthly review at month close, once a few months of actuals exist to review.
 
 ---
 
@@ -12,7 +26,7 @@
 - **Who uses it:** Jarryd (reay11@gmail.com) and Charlie (charliesbrown213@gmail.com). Row-level security allows only those two emails.
 - **How it deploys:** push to `master` on GitHub (`CloudchaserXI/reay-family-budget`) and Vercel auto-deploys. There is no CI, no tests, no build.
 - **Where the day-to-day data comes from:** Jarryd runs a Claude Desktop project called **Home** that reads `DESKTOP_CONTEXT.md` live from this folder. Debit orders and utility changes get worked out there and brought here to load into the database. Keep that file current (see `CLAUDE.md`).
-- **Background docs:** `CONTEXT.md` (stack, schema, local dev), `FEATURES.md` (original feature spec), `OPEN_BANKING_SETUP.md` (what Jarryd must do at Enable Banking + Vercel).
+- **Background docs:** `CONTEXT.md` (stack, schema, how to work on it), `FEATURES.md` (original feature spec), `OPEN_BANKING_SETUP.md` (what Jarryd must do at Enable Banking + Vercel, if that route is chosen).
 
 Fast health check for any session:
 
@@ -20,7 +34,7 @@ Fast health check for any session:
 curl.exe -s -o NUL -w "%{http_code}`n" https://reay-family-budget.vercel.app/
 ```
 
-Expect `200`. Open it in a browser and you should see the Reay Family login card with a "Try Demo Account" button.
+Expect `200`. Open it in the browser pane and you should see the Reay Family login card with a "Try Demo Account" button.
 
 ---
 
@@ -30,7 +44,7 @@ Expect `200`. Open it in a browser and you should see the Reay Family login card
 | Area | Status |
 |---|---|
 | Login (Supabase Auth email/password) | Working. Demo mode button also present. |
-| Dashboard, Budget (enter actuals per month), History, Goals, Privacy page | Deployed; page renders with no console errors; module script parses cleanly. Not clicked through while logged in during the review (no password available to Claude). |
+| Dashboard, Budget (enter actuals per month), History, Goals, Privacy page | Deployed; page renders with no console errors; module script parses cleanly. Not clicked through while logged in during the review (Claude has no password). |
 | AI Savings Suggestion panel (`/api/ai-savings`) | **Working live.** `ANTHROPIC_API_KEY` is set in Vercel (confirmed by a real round-trip). Uses `claude-haiku-4-5-20251001`. |
 | PWA: manifest, icons, service worker | Working. Service worker is cache-first for the app shell, so **every change to `index.html` needs a `CACHE_NAME` bump in `sw.js`** (now `reay-budget-v15`). |
 | Database | 5 categories, 45 active budget lines, 4 goals, 3 months (Nov 2025, May 2026, June 2026), 120 per-month budget overrides, **0 actuals entered**. Open-banking tables exist and are empty. |
@@ -38,34 +52,36 @@ Expect `200`. Open it in a browser and you should see the Reay Family login card
 ### Not working / not switched on
 | Area | Status |
 |---|---|
-| Open banking (Enable Banking → Halifax) | Code deployed, **env vars not set** (`/api/ob-institutions` returns "Missing Enable Banking config"). Blocked on Jarryd: signup, app creation, private key, redirect URL, Vercel env vars. Steps in `OPEN_BANKING_SETUP.md`. The whole pipeline is untested end to end; see section 4 for what was fixed blind and what still needs a real run. |
-| AI transaction categorisation (`/api/ob-categorise`) | Depends on open banking. Model string updated to `claude-opus-5-5`; untested. |
+| Open banking (Enable Banking → Halifax) | Code deployed, **env vars not set** (`/api/ob-institutions` returns "Missing Enable Banking config"). Parked; see section 0 for the recommendation. If pursued: `OPEN_BANKING_SETUP.md`. |
+| AI transaction categorisation (`/api/ob-categorise`) | Written to take transactions from either source (API pull or a future CSV import). Model string updated to `claude-opus-5-5`; untested. |
 | AI monthly review | Not built. |
-| Add/edit budget lines in the UI | Not built. Lines are changed directly in the database (Supabase MCP or dashboard). |
+| Add/edit budget lines in the UI | Not built. Lines are changed directly in the database (Supabase MCP). |
 
 ### Environment
 | Where | Value |
 |---|---|
-| Repo on disk | `D:\Vaab Coding\Budget Tool` (moved from `E:\` in Nov 2026; some old docs and symlinks still say `E:`) |
+| Repo on disk | `D:\Vaab Coding\Budget Tool` (moved from `E:\` in Nov 2026; all docs and configs now say `D:`). |
 | Supabase project | `Agentsee` · id `pajlrdnhldmixcxbfqis` · eu-west-2. Shared with an unrelated property app; budget tables are prefixed `budget_`, `month_`, `ob_`. |
-| Vercel | team `team_t8LHg59LvFIQ8Tb4pAC3fJSe`, project `reay-family-budget` (prj_nicsl2NGkbCzohBpKX6pTjZHLCSk). The Vercel MCP in Claude could list deployments but was **forbidden from listing env vars**; `vercel env ls` from the CLI also fails with "no access to the specified account" (CLI is logged into a different scope). Check env vars in the Vercel dashboard. |
-| Vercel env vars known set | `ANTHROPIC_API_KEY` (proven). `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` presumed set (needed by `ob-status`, which returns a clean 401 rather than a crash). `ENABLEBANKING_*` and `CRON_SECRET` **not set**. |
+| Vercel | team `team_t8LHg59LvFIQ8Tb4pAC3fJSe`, project `reay-family-budget` (prj_nicsl2NGkbCzohBpKX6pTjZHLCSk). The Vercel MCP can list deployments but is **forbidden from listing env vars**; `vercel env ls` from the CLI is logged into a different scope. Check env vars in the Vercel dashboard. |
+| Vercel env vars known set | `ANTHROPIC_API_KEY` (proven). `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` presumed set (`ob-status` returns a clean 401 rather than a crash). `ENABLEBANKING_*` and `CRON_SECRET` **not set**. |
 | Daily cron | `vercel.json` schedules `GET /api/ob-pull` at 06:00 UTC. Harmless until a connection exists. |
+| Project skills | `.claude/skills/supabase` and `.claude/skills/supabase-postgres-best-practices` (Supabase's agent skills) load automatically in Claude Code. |
 
 ---
 
 ## 3. Action needed from Jarryd (Claude cannot do these)
 
-1. **Rotate the Supabase database password now.** Until 28 Nov 2026 the repo contained `api/migrate-lock-items.js` with the Postgres password hard-coded in a connection string, and the GitHub repo is **public**. The file is deleted on `master`, but the password is still in git history (commit `aab9aa5`) and must be treated as compromised. Supabase dashboard → Project Settings → Database → Reset database password. Nothing in the app uses that password directly (the app uses the anon key client-side and the service-role key in `api/`), so rotating it breaks nothing.
-2. **Enable Banking setup** when ready: follow `OPEN_BANKING_SETUP.md` steps 1 to 3 (signup, create app, download private key, register redirect `https://reay-family-budget.vercel.app/api/ob-callback`, add env vars, redeploy).
-3. **Decide on the budget data.** The live budget lines no longer match the April seed and, as stored, the plan is in deficit (see section 6). That is a household decision, not a code fix.
-4. **Delete `_to_delete/`** in the repo folder if nothing in it is wanted. It is untracked and holds an unrelated PC-setup document plus dead symlinks from the old `E:` path.
+1. **Rotate the Supabase database password now.** Until 28 Nov 2026 the repo contained `api/migrate-lock-items.js` with the Postgres password hard-coded in a connection string, and the GitHub repo is **public**. The file is deleted on `master`, but the password is still in git history (commit `aab9aa5`) and must be treated as compromised. Supabase dashboard → Project Settings → Database → Reset database password. Nothing in the app uses that password directly (the app uses the anon key client-side and the service-role key in `api/`), so rotating breaks nothing.
+2. **Push `master`.** Five commits (three older doc commits plus the 28 Nov fixes) are local only until pushed; Vercel deploys on push.
+3. **Decide the bank-data route** (section 0, point 3): CSV import first, or activate Enable Banking.
+4. **Decide on the budget data** (section 6). That is a household decision, not a code fix.
+5. `.claude/settings.local.json` still lists two stale `E:`-path PowerShell permissions. Harmless; Claude is not allowed to edit permission files, so delete those two lines yourself if they bother you.
 
 ---
 
 ## 4. What the 28 Nov 2026 session changed
 
-Commit on `master` (see `git log`). All syntax-checked; the page module and every `api/*.js` file parse. Nothing in the open-banking path could be run for real.
+All syntax-checked; the page module and every `api/*.js` file parse. Nothing in the open-banking path could be run for real.
 
 | File | Change | Why |
 |---|---|---|
@@ -77,7 +93,8 @@ Commit on `master` (see `git log`). All syntax-checked; the page module and ever
 | `api/ob-pull.js` | Unmapped-transaction lookup rewritten; the end-of-run loop that re-added every confirmed mapping to actuals is removed; `last_pull_at` updated right after the bank pull. | The old lookup passed a SQL sub-select to a PostgREST `in` filter, which is not supported. The old loop **double-counted every confirmed transaction on every daily run**. |
 | `api/ob-categorise.js` | Model `claude-opus-4-1-20250805` → `claude-opus-5-5` with `effort: low` and server-side fallbacks; strips code fences; validates item ids; picks the budget month per transaction date; rolls auto-confirmed matches into actuals itself (once). | Old model id is retired; month was always "latest month" regardless of transaction date. |
 | `api/ob-status.js`, `api/ob-disconnect.js` | Use `verifyUser`. | Same forged-token problem. |
-| `CONTEXT.md`, `DESKTOP_CONTEXT.md`, `CLAUDE.md`, this file | Refreshed. | Old "current state" described an April blank-page bug that no longer exists; paths said `E:`; budget lines were the April seed. |
+| Removed: `.vscode/`, `reay-budget.code-workspace`, `.continue/`, `.agents/`, `skills-lock.json`, `deploy.sh`, `temp_script.js`, `vercel-link.log`, untracked `_to_delete/` | Editor configs for VS Code and the Continue extension, duplicate skill copies, a manual deploy script superseded by GitHub auto-deploy, an old extracted copy of the page script, a failed-link log, and an unrelated stale document. | The project is worked on in the Claude desktop app; none of these were used by anything. |
+| `CONTEXT.md`, `DESKTOP_CONTEXT.md`, `CLAUDE.md`, this file | Refreshed and repositioned for the desktop-app workflow. | Old "current state" described an April blank-page bug that no longer exists; paths said `E:`; docs assumed VS Code; budget lines were the April seed. |
 
 Still unverified by design: `api/ob-auth-url.js` and `api/ob-callback.js` are unchanged and look right against the Enable Banking docs, but have never been exercised. They trust a `userId` query/state parameter without verification; acceptable for a 2-person app but noted.
 
@@ -87,26 +104,30 @@ Still unverified by design: `api/ob-auth-url.js` and `api/ob-callback.js` are un
 
 Each item has a "done when" so the next session can pick one and finish it.
 
-**P0 — hygiene (do these first, each is under an hour)**
+**P0 — hygiene (each under an hour)**
 - [ ] Rotate DB password (Jarryd, section 3). Done when: Supabase shows a new password set date and the app still loads data.
-- [ ] Log in and click through Dashboard → Budget → History → Goals → Banking on the live site after the v15 deploy. Done when: no console errors and entering one actual on the Budget page persists after reload. (Claude can drive the built-in browser; Jarryd types the password.)
-- [ ] Add a real current month. The latest month in the DB is June 2026. "Add month" in the Budget page rolls forward one month at a time, freezing the previous month's budgets into `month_budgets`. Done when: months up to the current payday month exist with correct `month_date` (1st of month) and `start_date` (nearest working day to the 25th).
+- [ ] Push `master`, then log in and click through Dashboard → Budget → History → Goals → Banking on the live site. Done when: no console errors and entering one actual on the Budget page persists after reload. (Claude drives the browser pane; Jarryd types the password.)
+- [ ] Add real current months. The latest month in the DB is June 2026. "Add month" rolls forward one month at a time, freezing the previous month's budgets into `month_budgets`. Done when: months up to the current payday month exist with correct `month_date` (1st of month) and `start_date` (nearest working day to the 25th).
 
 **P1 — make the budget usable day to day**
-- [ ] **Add/edit/retire budget lines in the UI** (currently only via SQL). Needs: add line to a category, rename, change master amount, deactivate (`is_active = false`, keep history), reorder. Respect `is_locked`. Done when: Jarryd can load a Home-project debit-order table without Claude touching the DB.
-- [ ] **Clean the budget lines** with Jarryd (section 6 lists the oddities). Done when: category totals are agreed and `DESKTOP_CONTEXT.md` matches the DB.
-- [ ] **Descriptor → line mapping table** (`ob_descriptor_rules` or similar: bank description pattern → `item_id`). Lets the Home project's output ("DD OCTOPUS ENERGY → Energy") be loaded now and used by categorisation later. Done when: a rule table exists, the Banking tab shows it, and `ob-categorise` consults it before asking Claude.
+- [ ] **Clean the budget lines** with Jarryd (section 6). Done when: category totals are agreed, the plan is not in deficit, and `DESKTOP_CONTEXT.md` matches the DB.
+- [ ] **Add/edit/retire budget lines in the UI.** Needs: add line to a category, rename, change master amount, deactivate (`is_active = false`, keep history), reorder. Respect `is_locked`. Done when: Jarryd can load a Home-project debit-order table without Claude touching the DB.
+- [ ] **Descriptor → line mapping table** (`ob_descriptor_rules`: bank description pattern → `item_id`). Lets the Home project's output ("DD OCTOPUS ENERGY → Energy") be loaded now and used by matching later. Done when: a rule table exists, the Banking tab shows it, and the categoriser consults it before asking Claude.
 
-**P2 — open banking, once credentials exist**
-- [ ] Set env vars, redeploy, connect Halifax (`OPEN_BANKING_SETUP.md` step 4). Done when: `ob_connections.status = 'connected'` and `account_ids` is non-empty.
-- [ ] First real pull: trigger `POST /api/ob-pull` with `{"userId": "<uuid>"}`, then read the Vercel function logs. Check the raw transaction shape against the mapping in `ob-pull.js` (description, booking date, `entry_reference`). Done when: rows appear in `ob_transactions` with sensible descriptions and dates and a second pull adds no duplicates.
-- [ ] Categorisation review flow in the Banking tab: confirm/skip/re-assign pending mappings and check `month_actuals` moves correctly (watch for double counting). Done when: one month's actuals can be built entirely from bank data.
-- [ ] Protect `ob-pull` on-demand and `ob-auth-url` with the verified Supabase token like the other routes (pass `Authorization: Bearer` from `index.html`). Done when: calling them without a valid token returns 401.
+**P2 — actuals from the bank (pick a route, section 0)**
+- Route (b), CSV import (recommended first):
+  - [ ] Upload a Halifax CSV export in the Banking tab; parse into `ob_transactions` (reuse `provider_transaction_id` as a hash of date+amount+description for dedupe). Done when: a second upload of the same file adds no rows.
+  - [ ] Run the existing categoriser over imported rows (`ob-categorise` already accepts any transaction list) and review pending mappings in the Banking tab. Done when: one month's actuals can be built entirely from an export, and confirming twice never double counts.
+- Route (a), Enable Banking (only if chosen):
+  - [ ] Set env vars, redeploy, connect Halifax (`OPEN_BANKING_SETUP.md`). Done when: `ob_connections.status = 'connected'` and `account_ids` is non-empty.
+  - [ ] First real pull via `POST /api/ob-pull` with `{"userId": "<uuid>"}`; read the Vercel function logs and check the raw transaction shape against the mapping in `ob-pull.js`. Done when: rows appear with sensible descriptions and dates and a second pull adds no duplicates.
+  - [ ] Protect `ob-pull` on-demand and `ob-auth-url` with the verified Supabase token like the other routes. Done when: calling them without a valid token returns 401.
 
 **P3 — AI monthly review and polish**
-- [ ] Monthly review at month close: feed `budget_monthly_summary` + `budget_monthly_item_detail` views for the closing month and the previous two to Claude; store the result (new table `month_reviews`) and show it on the Dashboard, dismissible. Spec is in `FEATURES.md`.
+- [ ] Monthly review at month close: feed `budget_monthly_summary` + `budget_monthly_item_detail` for the closing month and the previous two to Claude; store the result (new table `month_reviews`) and show it on the Dashboard, dismissible. Spec is in `FEATURES.md`.
 - [ ] Test the AI savings panel across a tight / average / strong month and tune the prompt. Consider moving it from Haiku 4.5 to the current generation (`claude-haiku-5-5` or `claude-opus-5-5`).
-- [ ] Tailwind via CDN prints a "not for production" console warning. Fine for a private app; swap for a built CSS file only if the project ever gets a build step.
+- [ ] Drop the leftover `public_all` RLS policies (section 7) once the logged-in app is confirmed never to query before the session is set.
+- [ ] Tailwind via CDN prints a "not for production" console warning. Fine for a private app.
 - [ ] Nice-to-haves from `CONTEXT.md`: export, dark mode, read-only share link.
 
 ---
@@ -142,25 +163,24 @@ Things in the data that look like mistakes or need a decision (raise with Jarryd
 
 **Layout**
 - `index.html` — the whole front end. One `<script type="module">` with React.createElement (no JSX). Components in order: `Spinner`, `Badge`, `KpiCard`, `Card`, `Login`, `Nav`, `Dashboard`, `Budget`, `History`, `AISavingsPanel`, `Goals`, `Privacy`, `Banking`, `App`. Data loads once in `App` (nine parallel Supabase selects) and is passed down as props. Lines are long and dense; search by function name.
-- `api/_enablebanking.js` — shared helpers (underscore files are not routes). `api/ob-*.js` — open banking. `api/ai-savings.js` — Anthropic proxy.
+- `api/_enablebanking.js` — shared helpers (underscore files are not routes). `api/ob-*.js` — bank transactions, mapping, categorisation. `api/ai-savings.js` — Anthropic proxy.
 - `sw.js` — service worker. Bump `CACHE_NAME` whenever `index.html` changes.
-- `vercel.json` — SPA rewrite + cron. `manifest.json`, `icons/` — PWA.
-- `temp_script.js` — an old extracted copy of the module script; not loaded by anything. Safe to delete.
+- `vercel.json` — SPA rewrite + cron. `manifest.json`, `icons/`, `icon.svg` — PWA.
 - `Budget - Cadet Meadow Project.xlsx` — the original Excel, kept for reference.
 
 **Conventions**
 - Files are CRLF. Git shows "LF will be replaced by CRLF" warnings; ignore them.
-- Secrets live only in Vercel env vars. The Supabase anon key in `index.html` is public by design. Never put the service-role key, DB password or API keys in the repo.
+- Secrets live only in Vercel env vars. The Supabase anon key in `index.html` is public by design. Never put the service-role key, DB password or API keys in the repo (it is public).
 - Budget months run payday to payday: `start_date` is the nearest working day to the 25th of the previous calendar month. A transaction on the 24th belongs to the previous month. `monthIdFor()` in `_enablebanking.js` implements this.
 - Variance = budget − actual. Surplus = income − all outgoings. Effective budget for a month = `month_budgets` override if present, else `budget_items.budget_amount`.
 - Debits are stored negative in `ob_transactions.amount`; actuals use the absolute value.
 - Commit messages: short imperative subject, body only when it adds something. Update `DESKTOP_CONTEXT.md` (and its date) in the same commit as any feature or data-structure change.
 
-**Local run** — any static server from the repo root, e.g. `npx http-server . -p 3000`. API routes only run on Vercel (or `vercel dev` with env vars pulled).
+**Previewing** — open `index.html` in Claude's browser pane, or serve the folder (`npx http-server . -p 3000`). Either way the page talks to the live database. API routes only run on Vercel; test them with `curl` against the live URL after a push.
 
-**Database access from Claude** — the Supabase MCP (`execute_sql`, `list_tables`, `apply_migration`) works against project `pajlrdnhldmixcxbfqis`. Use `apply_migration` for DDL so it is recorded. Run `get_advisors` after schema changes.
+**Database access** — the Supabase MCP (`execute_sql`, `list_tables`, `apply_migration`) works against project `pajlrdnhldmixcxbfqis`. Use `apply_migration` for DDL so it is recorded. Run `get_advisors` after schema changes.
 
-**Row-level security** — budget tables have two policies: `reay_family_only` (authenticated, email in the two-address list) and, on five of them, a leftover `public_all` (anon, everything). The anon key can therefore still read and write `budget_categories`, `budget_items`, `budget_months`, `month_actuals`, `budget_goals`. Dropping `public_all` is the right move once you have confirmed the logged-in app never queries before the session is set. `ob_*` tables are per-user by `auth.uid()`.
+**Row-level security** — budget tables have two policies: `reay_family_only` (authenticated, email in the two-address list) and, on five of them, a leftover `public_all` (anon, everything). The anon key can therefore still read and write `budget_categories`, `budget_items`, `budget_months`, `month_actuals`, `budget_goals`. `ob_*` tables are per-user by `auth.uid()`.
 
 ---
 
@@ -171,4 +191,4 @@ Things in the data that look like mistakes or need a decision (raise with Jarryd
 - After push: `curl` the live URL for 200, then open it in the browser pane and read the console.
 - For API routes: hit them with `curl` and check the JSON error shape, not just the status.
 - For anything touching `month_actuals`: query the table before and after, and run the action twice to prove it is idempotent.
-- Update `HANDOFF.md` section 2 and `DESKTOP_CONTEXT.md` if the state changed.
+- Update this file's section 2 and `DESKTOP_CONTEXT.md` if the state changed.
