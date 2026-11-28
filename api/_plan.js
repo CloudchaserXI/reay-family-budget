@@ -122,17 +122,35 @@ export async function gatherPlanInput(sb, monthId) {
   const nextMonth = months[idx + 1] || null;
   const monthIds = [planMonth.id, priorMonth?.id].filter(Boolean);
 
-  const [{ data: actuals }, { data: overrides }, { data: adhoc }, { data: mappings }, { data: oneoffs }, { data: priorPlan }] = await Promise.all([
+  const [{ data: actuals }, { data: overrides }, { data: adhoc }, { data: mappings }, { data: oneoffs }, { data: paidRows }, { data: priorPlan }] = await Promise.all([
     sb.from('month_actuals').select('month_id, item_id, actual_amount').in('month_id', monthIds),
     sb.from('month_budgets').select('month_id, item_id, budget_amount').in('month_id', monthIds),
     sb.from('month_adhoc_income').select('month_id, description, amount').in('month_id', monthIds),
     sb.from('ob_transaction_mappings').select('month_id, confirmed, ignored').in('month_id', monthIds),
     sb.from('month_oneoffs').select('id, month_id, description, amount, goal_id, paid').in('month_id', monthIds),
+    // last bank payment per line before the plan month, for when each direct debit is due
+    sb.from('ob_transaction_mappings').select('item_id, ob_transactions(transaction_date, amount)').eq('confirmed', true).eq('ignored', false).not('item_id', 'is', null),
     priorMonth
       ? sb.from('month_plans').select('status, plan, confirmed_at').eq('month_id', priorMonth.id).maybeSingle()
       : Promise.resolve({ data: null }),
   ]);
 
+  // A direct debit's due date in the plan month: the calendar day it last went out, placed inside the month.
+  const planStart = planMonth.start_date || planMonth.month_date;
+  const lastPaid = {};
+  for (const row of paidRows || []) {
+    const t = row.ob_transactions;
+    if (!t || !(parseFloat(t.amount) < 0) || t.transaction_date >= planStart) continue;
+    if (!lastPaid[row.item_id] || t.transaction_date > lastPaid[row.item_id]) lastPaid[row.item_id] = t.transaction_date;
+  }
+  const dueIn = (itemId) => {
+    const last = lastPaid[itemId]; if (!last) return null;
+    const day = Number(last.slice(8, 10)); const st = new Date(planStart + 'T00:00:00Z');
+    let y = st.getUTCFullYear(), mo = st.getUTCMonth(); if (day < st.getUTCDate()) { mo += 1; if (mo > 11) { mo = 0; y += 1; } }
+    const dim = new Date(Date.UTC(y, mo + 1, 0)).getUTCDate();
+    return new Date(Date.UTC(y, mo, Math.min(day, dim))).toISOString().slice(0, 10);
+  };
+  const plus4 = (iso) => new Date(new Date(iso + 'T00:00:00Z').getTime() + 4 * 864e5).toISOString().slice(0, 10);
   const catName = (id) => (categories || []).find((c) => c.id === id)?.name || 'Other';
   const linesFor = (m) => {
     if (!m) return null;
@@ -154,18 +172,31 @@ export async function gatherPlanInput(sb, monthId) {
     const today = new Date().toISOString().slice(0, 10);
     const days = (a, b) => Math.round((new Date(b + 'T00:00:00Z') - new Date(a + 'T00:00:00Z')) / 864e5) + 1;
     const oneOffRows = (oneoffs || []).filter((o) => o.month_id === m.id);
-    const kindOf = (cat) => { const n = (cat || '').toLowerCase(); return n === 'income' ? 'income' : n.startsWith('fixed') ? 'fixed' : (n.includes('saving') || n.includes('debt')) ? 'commit' : 'variable'; };
-    const sumK = (k, f) => money(lines.filter((l) => kindOf(l.category) === k).reduce((s, l) => s + (f(l) || 0), 0));
+    // In the month in progress a debit is missing only once its usual date + 4 days has passed (day 12 with no
+    // history); one not yet due is listed in fixed_due_later instead.
+    const inProgress = m === planMonth && !(endIso && today > endIso);
+    const dueLater = [];
     const fixedReview = lines.filter((l) => kindOf(l.category) === 'fixed').map((l) => {
-      if (l.actual === null || l.actual === 0) return { line: l.name, expected: l.budget, status: 'missing' };
+      if (l.actual === null || l.actual === 0) {
+        if (inProgress) {
+          const due = dueIn(l.item_id);
+          const late = due ? today > plus4(due) : days(startIso, today) >= 12;
+          if (!late) { dueLater.push({ line: l.name, expected: l.budget, due: due || 'no history yet' }); return null; }
+          return { line: l.name, expected: l.budget, status: 'missing', usually_due: due };
+        }
+        return { line: l.name, expected: l.budget, status: 'missing' };
+      }
       if (l.budget > 0 && Math.abs(l.actual - l.budget) / l.budget > 0.05) return { line: l.name, expected: l.budget, paid: l.actual, status: 'changed' };
       return null;
     }).filter(Boolean);
+    const kindOf = (cat) => { const n = (cat || '').toLowerCase(); return n === 'income' ? 'income' : n.startsWith('fixed') ? 'fixed' : (n.includes('saving') || n.includes('debt')) ? 'commit' : 'variable'; };
+    const sumK = (k, f) => money(lines.filter((l) => kindOf(l.category) === k).reduce((s, l) => s + (f(l) || 0), 0));
     const available = money(sumK('income', (l) => l.budget) + adhocRows.reduce((s, a) => s + (parseFloat(a.amount) || 0), 0) - sumK('fixed', (l) => l.budget) - sumK('commit', (l) => l.budget) - oneOffRows.filter((o) => !o.goal_id).reduce((s, o) => s + (parseFloat(o.amount) || 0), 0));
     return {
       label: m.month_label,
       money_model: { fixed_expected: sumK('fixed', (l) => l.budget), fixed_paid: sumK('fixed', (l) => l.actual), savings_and_debt_planned: sumK('commit', (l) => l.budget), savings_and_debt_moved: sumK('commit', (l) => l.actual), available_for_day_to_day: available, day_to_day_spent: sumK('variable', (l) => l.actual), left: money(available - sumK('variable', (l) => l.actual)) },
       fixed_lines_to_check: fixedReview,
+      ...(m === planMonth ? { fixed_due_later: dueLater } : {}),
       start_date: startIso,
       end_date: endIso,
       days_total: endIso ? days(startIso, endIso) : null,
@@ -248,9 +279,10 @@ export async function gatherPlanInput(sb, monthId) {
 const SYSTEM = `You are the monthly planner for the Reay family budget (a UK household: Jarryd, Charlie, two young children, two dogs). You get the numbers for the budget month just closed and the month in progress, and you return a plan the family will read, edit and confirm in their app.
 
 How their budget works:
+- Income varies. Jarryd is paid on commission, so his pay moves month to month: a strong month is not the new normal. Plan on confirmed credits; where his pay has not landed, plan on the budgeted figure and say so. Treat a surplus from a strong month as one-off money for debts and goals, never as a reason to raise spending targets. Charlie gets a bonus once a year, with the first pay of the new tax year (the April payslip).
 - Budget months run payday to payday: Charlie is paid on the 25th and Jarryd on the last working day of the month, so a month's income lands in its first week. Most direct debits also go out in that week.
 - Savings & debt lines show 0 until a plan is confirmed for the month: YOUR debt payments and saving-up allocations become those lines. Do not read a 0 there as "nothing planned by the household".
-- Categories: Income; Fixed (direct debits: the budget figure is the EXPECTED amount, so the questions are "did it go out?" and "has it changed?", never over/under); Variable (day-to-day spend: a budget figure is an optional target, 0 means no target yet, and the real limit is money_model.available_for_day_to_day); Savings & debt (planned transfers: "Goals Funding" is the pot split across the goals, "Credit Card Payments" is money sent to the cards; the cards' own spending is not on this statement). Treat "fixed_lines_to_check" as questions for the household: a missing one may have been cancelled, a changed one may need its expected amount updated.
+- Categories: Income; Fixed (direct debits: the budget figure is the EXPECTED amount, so the questions are "did it go out?" and "has it changed?", never over/under); Variable (day-to-day spend: a budget figure is an optional target, 0 means no target yet, and the real limit is money_model.available_for_day_to_day); Savings & debt (planned transfers: "Goals Funding" is the pot split across the goals, "Credit Card Payments" is money sent to the cards; the cards' own spending is not on this statement). Treat "fixed_lines_to_check" as questions for the household: a missing one may have been cancelled, a changed one may need its expected amount updated. "fixed_due_later" lists direct debits not yet due this month, with the date each usually goes out: they are expected, not missing; plan on them.
 - Variable targets are set only where a few months of history show a line worth controlling; do not propose targets for every line.
 - "Goals Funding" is net: money sent to savings minus money brought back in the month. Bringing money back to pay for a goal (holiday balance, renovation) is not overspending; the goal's saved figure drops instead. The Emergency Fund goal is the un-earmarked part of the savings balance.
 - Paying-off goals have a date and take no grade: they are commitments, scheduled as (total cost − paid) spread over the months left, and they come before any saving-up goal.

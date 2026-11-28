@@ -146,6 +146,18 @@ function toISO(d){const p=n=>String(n).padStart(2,'0');return `${d.getFullYear()
 // Which kind of money a category holds. Fixed = expected direct debits; commit = savings & debt
 // (planned transfers the Plan decides); variable = day-to-day spend against what is available.
 function categoryKind(name){const n=(name||'').toLowerCase();if(n==='income')return 'income';if(n.startsWith('fixed'))return 'fixed';if(n.includes('saving')||n.includes('debt'))return 'commit';return 'variable';}
+// When a direct debit is due in a budget month: the calendar day it last went out, placed inside the month
+// (payday to payday), clamped to the month's length. null when the line has never been paid from the bank.
+function fixedDueDate(month,lastPaidIso){
+  if(!month||!lastPaidIso)return null;
+  const start=month.start_date||month.month_date;const day=Number(lastPaidIso.slice(8,10));
+  const s=new Date(start+'T00:00:00');let y=s.getFullYear(),mo=s.getMonth();
+  if(day<s.getDate()){mo+=1;if(mo>11){mo=0;y+=1;}}
+  const dim=new Date(y,mo+1,0).getDate();
+  return toISO(new Date(y,mo,Math.min(day,dim)));
+}
+const addDaysISO=(iso,n)=>{const x=new Date(iso+'T00:00:00');x.setDate(x.getDate()+n);return toISO(x);};
+const shortDate=iso=>new Date(iso+'T00:00:00').toLocaleDateString('en-GB',{day:'numeric',month:'short'});
 // A budget month's bounds (payday to the day before the next payday) and where today falls in it.
 function monthBounds(month){
   if(!month)return null;
@@ -516,12 +528,18 @@ function Budget({d,session}){
   const getManual=itemId=>{if(!mid)return 0;const a=actuals.find(a=>a.month_id===mid&&a.item_id===itemId);return a?parseFloat(a.manual_amount)||0:0;};
   const txFor=itemId=>mid?obMappings.filter(m=>m.month_id===mid&&m.item_id===itemId&&m.confirmed&&!m.ignored).map(m=>({m,tx:obTransactions.find(t=>t.id===m.transaction_id)})).filter(x=>x.tx).sort((a,b)=>a.tx.transaction_date<b.tx.transaction_date?1:-1):[];
   const bankSum=itemId=>txFor(itemId).reduce((s,x)=>{const a=parseFloat(x.tx.amount)||0;const it=allItems.find(i=>i.id===itemId);return s+(kind(it)==='income'?Math.abs(a):(a<0?Math.abs(a):-Math.abs(a)));},0);
-  // Fixed lines are "expected": paid / changed / not yet / missing, not over / under.
+  // The date a Fixed line last went out from the bank, before this month.
+  const lastPaid=itemId=>{const start=selectedMonth?.start_date||selectedMonth?.month_date;let best=null;
+    for(const m of obMappings){if(m.item_id!==itemId||!m.confirmed||m.ignored||m.month_id===mid)continue;const t=obTransactions.find(x=>x.id===m.transaction_id);if(!t||!(parseFloat(t.amount)<0)||(start&&t.transaction_date>=start))continue;if(!best||t.transaction_date>best)best=t.transaction_date;}
+    return best;};
+  // Fixed lines are "expected": paid / changed / due / missing, not over / under. A line is missing once
+  // its usual date (from the last payment) plus 4 days has passed; with no history, after day 12.
   const fixedStatus=item=>{
     if(kind(item)!=='fixed'||!mid)return null;
     const exp=getBudget(item.id),a=getActual(item.id);
-    const ended=bounds&&bounds.ended,late=ended||(bounds&&bounds.dayNow>=12);
-    if(a==null||a===0)return late?{k:'missing',label:ended?'missing':'not seen yet'}:{k:'pending',label:'not yet'};
+    const ended=bounds&&bounds.ended;const due=fixedDueDate(selectedMonth,lastPaid(item.id));
+    const late=ended||(due?bounds&&bounds.today>addDaysISO(due,4):bounds&&bounds.dayNow>=12);
+    if(a==null||a===0)return late?{k:'missing',label:ended?'missing':(due?'due '+shortDate(due)+', not seen':'not seen yet')}:{k:'pending',label:due?'due '+shortDate(due):'not yet'};
     if(exp>0&&Math.abs(a-exp)/exp<=0.05)return{k:'paid',label:'paid'};
     if(exp>0)return{k:'changed',label:(a>exp?'+':'−')+gbp2(Math.abs(a-exp))};
     return{k:'paid',label:'paid'};

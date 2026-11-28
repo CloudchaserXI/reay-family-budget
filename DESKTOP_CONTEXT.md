@@ -1,7 +1,7 @@
 # Reay Family Budget — Context for Debit Order / Utility Management
 
 > Read live by the Home project in Claude Desktop from `D:\Vaab Coding\Budget Tool\DESKTOP_CONTEXT.md`. Updated by Claude Code alongside code changes.
-> Source of truth for the app itself: the `Budget Tool` repo, worked on in Claude Code (the desktop app's Code tab). Last refreshed: 28 Nov 2026 (late).
+> Source of truth for the app itself: the `Budget Tool` repo, worked on in Claude Code (the desktop app's Code tab). Last refreshed: 28 Nov 2026 (night).
 > The budget lines below were read straight from the live database on 28 Nov 2026. They differ a lot from the April 2026 seed and contain some entries that look wrong (flagged at the end). Treat them as "what the app currently holds", not as an agreed plan.
 
 ---
@@ -20,50 +20,28 @@ Anything you work out here about debit orders feeds straight into that. Please k
 - **Record the payment day and the account** for each debit order. The budget month runs payday to payday (about the 25th, adjusted to the nearest working day), not 1st to 31st, so a payment on the 24th falls in the *previous* budget month.
 - **Use the bank's description for each payment** (e.g. `DD OCTOPUS ENERGY`). These will be matched automatically from Lloyds transactions to budget lines once open banking is switched on, and a list of descriptor → line item mappings will save that work.
 
-**Banks:** current account at Lloyds (statements export from there); two Halifax credit cards (Clarity and a standard card), accessible under the same Lloyds login. Their balances, rates, minimums, any balance-transfer deal (promo balance, rate, end date) and statement / pay-by days live in the app's Plan tab as debts; open banking can bring balances and transactions but never rates, so those are typed. An Amex and an Amazon Barclaycard are separate logins; their balances are typed at plan time. PayPal and Argos monthly instalments are Fixed lines, not debts.
+**Banks:** current account at Lloyds (statements export from there); two Halifax credit cards (Clarity and a standard card), accessible under the same Lloyds login. Their balances, rates, minimums, any balance-transfer deal (promo balance, rate, end date) and statement / pay-by days live in the app's Plan tab as debts; open banking can bring balances and transactions but never rates, so those are typed. An Amex and an Amazon Barclaycard are separate logins; their balances are typed at plan time. The Amazon card has so far been paid from another account; it is moving to Lloyds, and anything still paid from elsewhere is taken off its balance by hand. PayPal and Argos instalments sit on the Variable line "Buy Now Pay Later" (the amounts change month to month), not under debts.
 
 ## How the budget is structured
 
 **Three kinds of outgoing (settled 28 Nov 2026):** **Fixed** lines are direct debits with an *expected* amount: the app checks each month whether it went out and whether the amount changed, and asks about cancellations. **Variable** lines are day-to-day spend with an optional target (most have none yet); what matters is the money *available* for day-to-day = income − fixed − savings & debt. **Savings & debt** lines are the planned transfers the monthly plan decides: Goals Funding (net of money sent to savings and brought back), Mav Investment, Credit Card Payments. Pets no longer exists as a category. The Emergency Fund is simply the part of the savings pot not earmarked for another goal.
 
-Monthly, five categories. Variance = budget − actual. Surplus = income − all outgoings.
+Monthly, four categories. Variance = budget − actual. Surplus = income − all outgoings. Figures below are the standing amounts as stored on 28 Nov 2026; a month can override any of them.
 
-**Income** (£8,550/mo): Jarryd £4,200 · Charlie £4,350 · Other Income £0 · plus one-off ad-hoc income entries (bonuses etc.)
+**Income** (£8,550/mo standing): Jarryd £4,200 · Charlie £4,350 · Other Income £0, plus ad-hoc income entries. Income is never typed in: the salary credits are confirmed from the bank and become that month's figure. **Jarryd is on commission**, so his pay moves every month (November's £11,950 was a strong month, not an error). **Charlie gets a bonus once a year** with the first pay of the new tax year (the April payslip). The planner is told to treat a strong month as one-off money for debts and goals, not as the new normal.
 
-**Fixed** (£5,866.53/mo). Most debit orders belong here:
-| Item | Budget | Item | Budget |
-|---|---|---|---|
-| Mortgage | £2,200 | Car Insurance | £85.23 |
-| Nursery | £1,122 | Home Insurance | £72.74 |
-| Vauxhall | £651 | Water | £66 |
-| Kitchen | £426.42 | Sport | £55 |
-| Council Tax | £334 | Happy Tiddlers | £53.72 |
-| VW | £175 | Sky TV | £48 |
-| Energy | £162 | Life Insurance | £43.75 |
-| EE | £91 | Car Service Plan | £38.88 |
-| Car Parking | £90 | Internet | £34 |
-| Rugby Tots | £30 | Spotify | £20 |
-| TV License | £15 | Tech Pack | £15 |
-| Postcode Lottery | £12.50 | Prime | £12 |
-| Graeme Netflix | £8.29 | Sky Mobile | £5 |
+**Fixed** (direct debits and standing orders, *expected* amounts, £4,641/mo): Mortgage £2,200 · Nursery £817.56 · Vauxhall £388.99 · Council Tax £290 · VW £175 · Water £112 · Energy £100 (dropping to £55) · Mav Investment £100 (Wealthify standing order) · Home and car insurance £93.35 · Happy Tiddlers £56.95 · Sky TV £52 · Life Insurance £43.75 · Pet Insurance £40.44 · Car Service Plan £38.88 · Internet £32 · EE £30.94 · Spotify £20 · Vet Success £17.50 · TV License £15 · Prime £12 · Sky Mobile £5 (ending). The app knows the day each one usually goes out (from the last payment) and only calls one missing once that day plus four days has passed, so late-month debits are not flagged early.
 
-**Variable** (£5,248.30/mo): Credit Card Payments £3,500 · Food £600 · Travel £600 · Food Extras £150 · Charlie Hair £128.30 · Petrol £100 · Lunches at work £100 · Cleaner £70
+**Variable** (day-to-day, optional targets, £2,099/mo of targets): Food £600 · Travel £600 · Food Extras £150 · Charlie Hair £128.30 · Doggy Day Care £128.30 · Leia Food £100 · Lunches at work £100 · Petrol £100 · Car Parking £90 · Cleaner £70 · Leia Groom £32.50. No target yet (by design): Buy Now Pay Later, Cleaning Products, Golf, Health & Gym, House Renovations, Leia Misc, Lotto, Misc Spending, Outtings, Refunds, Subscriptions Misc, Takeaways, Vaping.
 
-**Savings & debt** (planned transfers): Goals Funding £2,000 · Mav Investment £100 · Credit Card Payments £3,500 (the card payments are what the current account shows; card spending itself is not itemised).
+**Savings & debt** (set by each month's confirmed plan, nothing before that): Credit Card Payments (the sum of the plan's card payments) · Goals Funding (the sum of saving-up allocations; net of money brought back from savings).
 
-*(The pet lines now sit under Fixed (Vet Success, Pet Insurance) and Variable (Leia Food, Leia Groom, Doggy Day Care, Leia Misc). Many new Variable lines were added from the first import: Takeaways, Outings, Subscriptions Misc, Misc Spending, Golf, Health & Gym, House Renovations, Cleaning Products, Buy Now Pay Later, Vaping, Refunds, Lotto, Car Parking. Most have no target yet, by design.)*
-
-**As stored: £13,527 outgoings against £8,550 income, a shortfall of about £4,977 a month.** That cannot be the real plan, which is why the lines need a review (see "Things that look wrong" below).
-
-**Goals** come in two kinds: *saving up* (money kept in the one savings account; the Emergency Fund is simply its un-earmarked part) and *paying off* (flights, accommodation, a builder: paid in chunks before the date, so the monthly plan recommends a payment rather than a transfer). Paying-off goals are scheduled by their date and come first; saving-up goals are graded Must / Should / Could / Nice to have. The emergency fund target is worked out from a month of essentials (all direct debits plus food, fuel, travel and the card payments) in tiers of 3, then 6, then 12 months, and the monthly plan says which phase the household is in: stabilise, cushion, build or balanced. Goals: Emergency Fund £20k (Must, target Apr 2027) · Family Holiday £5k (Should, Jan 2027) · Home Improvement £5k (Could, Nov 2026) · Golf Sim £6.5k (Nice to have, Jun 2028). All currently at £0 saved. In a tight month "Must" goals stay fully funded and lower grades are scaled back, so utility cost changes affect goal progress directly.
+**Goals** come in two kinds: *saving up* (money kept in the one savings account; the Emergency Fund is simply its un-earmarked part) and *paying off* (flights, accommodation, a builder: paid in chunks before the date, so the monthly plan recommends a payment rather than a transfer). Paying-off goals are scheduled by their date and come before saving-up goals, which are graded Must / Should / Could / Nice to have. The emergency fund target is a month of essentials (the lines ticked "we'd keep paying this if one of us lost a job") in tiers of 3, then 6, then 12 months.
+Goals as of 28 Nov 2026: **Emergency Fund** (saving up, Must, £2,000 saved = the whole savings balance) · **Home Improvement** (paying off: Jarryd is changing it to £3,000 due by the end of January 2027, with the £1,360 paid in November recorded against it) · **South Africa trip** (paying off, also due by the end of January 2027; Jarryd adding it) · **Man Cave** (saving up, Nice to have, £6,500 by June 2028). Family Holiday was removed. Note: "end of January" money comes from the January budget month, which ends on 24 January.
 
 ## Things that look wrong in the stored budget (please help resolve)
-
-- **Credit Card Payments £3,500 is genuine.** The first statement import (28 Nov 2026) showed the current account only carries the payments to the cards (two Halifax cards and an Amex, about £3,970 in the November month), not the card spending itself. So the itemised lines are debit-card and direct spend, and the card line is the household's main variable spend. The open question is what the card spending behind it consists of; that needs the card statements.
 - **Doggy Day Care £128.30** is identical to Charlie Hair's amount; the April figure was £100. Probably a copy-paste.
-- **Charlie Hair** sits under Variable (April had it under Pets); **Insurance** and **Vet Success** moved from Fixed to Pets. Fine if intended.
-- **Savings Transfer £800** disappeared and **Goals Funding** went from £400 to £2,000. Confirm the intended savings flow.
-- **November 2026 (23 Oct to 24 Nov) is the baseline month, December 2026 (from 25 Nov) the first month lived in the app.** Both are filled from Lloyds statement exports. The older test months were removed on 28 Nov 2026, so the app's history starts at November 2026.
+- **November 2026 (23 Oct to 24 Nov) is the baseline month, December 2026 (from 25 Nov) the first month lived in the app.** Both are filled from Lloyds statement exports.
 
 ## Monthly workflow (agreed 28 Nov 2026)
 
