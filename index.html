@@ -1428,7 +1428,9 @@ function Plan({d,session}){
     catch(err){setError(err.message);}finally{setConfirming(false);}
   };
   const setNum=(path,i,key,val)=>{const next=JSON.parse(JSON.stringify(draft));next[path][i][key]=val===''?'':parseFloat(val);setDraft(next);};
-  const dropChange=i=>{const next=JSON.parse(JSON.stringify(draft));next.budget_changes.splice(i,1);setDraft(next);};
+  const toggleKeep=i=>{const next=JSON.parse(JSON.stringify(draft));next.budget_changes[i].skip=!next.budget_changes[i].skip;setDraft(next);};
+  // A change to a Fixed line is a new expected amount from now on; anything else applies to this month only.
+  const changeIsStanding=c=>{const it=items.find(x=>x.id===c.item_id);return !!it&&categoryKind(categories.find(k=>k.id===it.category_id)?.name)==='fixed';};
   const saveDebt=async()=>{
     if(!debtForm?.name?.trim())return;setSavingDebt(true);
     const row={name:debtForm.name.trim(),balance:parseFloat(debtForm.balance)||0,apr:debtForm.apr===''?null:parseFloat(debtForm.apr),min_payment:debtForm.min===''?null:parseFloat(debtForm.min),promo_balance:(debtForm.promoBalance===''||debtForm.promoBalance==null?null:parseFloat(debtForm.promoBalance)),promo_apr:(debtForm.promoApr===''||debtForm.promoApr==null?null:parseFloat(debtForm.promoApr)),promo_end:debtForm.promoEnd||null,statement_day:(debtForm.stmtDay===''||debtForm.stmtDay==null?null:parseInt(debtForm.stmtDay,10)),pay_by_day:(debtForm.payBy===''||debtForm.payBy==null?null:parseInt(debtForm.payBy,10)),updated_at:new Date().toISOString()};
@@ -1587,8 +1589,15 @@ function Plan({d,session}){
         React.createElement('p',{className:`text-xs mt-2 ${sumKey(draft.goals,'allocate')>goalsFundingBudget+0.5?'text-amber-600':'text-slate-400'}`},'Total '+gbp(sumKey(draft.goals,'allocate'))+' · Goals Funding budget this month '+gbp(goalsFundingBudget))
       ),React.createElement('span',{className:'text-sm font-semibold text-slate-700'},gbp(sumKey(draft.goals,'allocate')))),
       section('✏️ Budget changes for '+(selectedMonth?.month_label||'this month'),React.createElement('div',null,
-        (draft.budget_changes||[]).length===0?React.createElement('p',{className:'text-sm text-slate-500'},'No changes proposed; the standing budget applies.'):
-        React.createElement('div',{className:'divide-y divide-slate-100'},...draft.budget_changes.map((c,i)=>React.createElement('div',{key:i,className:'py-3 flex flex-wrap items-center gap-3'},React.createElement('div',{className:'flex-1 min-w-[12rem]'},React.createElement('p',{className:'font-medium text-slate-800'},c.name+' · currently '+gbp(c.current)),React.createElement('p',{className:'text-xs text-slate-500'},c.reason)),numInput(c.proposed,v=>setNum('budget_changes',i,'proposed',v),confirmed),!confirmed&&React.createElement('button',{onClick:()=>dropChange(i),className:'text-xs text-slate-400 hover:text-red-600'},'drop'))))
+        (draft.budget_changes||[]).length===0?React.createElement('p',{className:'text-sm text-slate-500'},'No changes proposed; the standing budget applies.'):React.createElement('div',null,React.createElement('p',{className:'text-xs text-slate-400 mb-1'},'Fixed lines change from now on (the new expected amount); other lines change for this month only. Nothing is applied until you confirm the plan.'),
+        React.createElement('div',{className:'divide-y divide-slate-100'},...draft.budget_changes.map((c,i)=>{const standing=changeIsStanding(c);const up=(parseFloat(c.proposed)||0)>(parseFloat(c.current)||0);
+          return React.createElement('div',{key:i,className:'py-3 flex flex-wrap items-center gap-3 '+(c.skip?'opacity-50':'')},
+            React.createElement('div',{className:'flex-1 min-w-[12rem]'},
+              React.createElement('p',{className:'font-medium text-slate-800'},c.name,React.createElement('span',{className:'ml-2 text-[10px] font-semibold uppercase tracking-wide '+(standing?'text-amber-600':'text-slate-400')},standing?'from now on':'this month only')),
+              React.createElement('p',{className:'text-xs text-slate-500'},c.skip?'Keeping '+gbp2(c.current)+'. '+c.reason:c.reason)),
+            React.createElement('span',{className:'text-sm text-slate-500 tabular-nums whitespace-nowrap'},gbp2(c.current)+' '+(c.skip?'':(up?'↑':'↓'))),
+            numInput(c.proposed,v=>setNum('budget_changes',i,'proposed',v),confirmed||c.skip),
+            !confirmed&&React.createElement('button',{onClick:()=>toggleKeep(i),className:'text-xs w-24 text-right '+(c.skip?'text-navy-800 hover:underline':'text-slate-400 hover:text-red-600')},c.skip?'use the change':'keep as it is'));})))
       )),
       (draft.road_ahead||[]).length>0&&section('🛣️ Road ahead',React.createElement('div',{className:'divide-y divide-slate-100'},...draft.road_ahead.map((r,i)=>React.createElement('div',{key:i,className:'py-2 flex gap-4 text-sm'},React.createElement('span',{className:'w-32 shrink-0 font-semibold text-slate-700'},r.month),React.createElement('span',{className:'text-slate-600'},r.what))))),
       ((draft.watch_list||[]).length>0||draft.notes)&&section('👀 Watch list',React.createElement('div',null,
@@ -1694,7 +1703,7 @@ function App(){
       {id:4,name:'Home Improvement',emoji:'🏠',current_amount:2000,target_amount:8000,priority:3,sort_order:4,target_date:'2027-12-31'},
     ];
     const demoAdhoc=[];
-    return{categories:demoCategories,items:demoItems,months:demoMonths,actuals:demoActuals,monthBudgets:demoMonthBudgets,goals:demoGoals,adhocList:demoAdhoc,obTransactions:[],obMappings:[],debts:[{id:1,name:'Credit card',balance:2400,apr:22.9,min_payment:60,is_active:true,promo_balance:1400,promo_apr:0,promo_end:'2027-03-29',statement_day:1,pay_by_day:22}],plans:[],oneoffs:[],savings:[{id:1,as_of:'2026-04-01',balance:16200}]};
+    return{categories:demoCategories,items:demoItems,months:demoMonths,actuals:demoActuals,monthBudgets:demoMonthBudgets,goals:demoGoals,adhocList:demoAdhoc,obTransactions:[],obMappings:[],debts:[{id:1,name:'Credit card',balance:2400,apr:22.9,min_payment:60,is_active:true,promo_balance:1400,promo_apr:0,promo_end:'2027-03-29',statement_day:1,pay_by_day:22}],plans:[{id:1,month_id:2,status:'draft',plan:{headline:'Demo plan: two suggested changes to check the layout.',last_month:{summary:'Demo.',highlights:[]},income:{expected:5000,note:''},debt:[{debt_id:1,name:'Credit card',pay:400,rationale:'Clears the promo in time.'}],goals:[],budget_changes:[{item_id:3,name:'Bills',current:350,proposed:362,reason:'£362 went out last month.'},{item_id:4,name:'Food',current:600,proposed:550,reason:'Spent £567 last month.'}],road_ahead:[{month:'May 2026',what:'Card promo cleared; savings to £300 a month.'}],watch_list:[],left_after_plan:120,notes:''}}],oneoffs:[],savings:[{id:1,as_of:'2026-04-01',balance:16200}]};
   };
 
   const refresh=useCallback(async()=>{

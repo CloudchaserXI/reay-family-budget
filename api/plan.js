@@ -54,8 +54,10 @@ async function confirmPlan(sb, monthId, plan) {
   };
   const applied = { budget_changes: 0, goals: 0, debts: 0 };
 
-  const { data: items } = await sb.from('budget_items').select('id');
+  const { data: items } = await sb.from('budget_items').select('id, budget_categories(name)');
   const validItems = new Set((items || []).map((i) => i.id));
+  // A changed direct debit is a new expected amount from now on, not a one-month exception.
+  const fixedItems = new Set((items || []).filter((i) => /^fixed/i.test(i.budget_categories?.name || '')).map((i) => i.id));
   for (const ch of plan.budget_changes || []) {
     const proposed = num(ch.proposed);
     if (!validItems.has(ch.item_id) || proposed < 0 || ch.skip) continue;
@@ -63,6 +65,10 @@ async function confirmPlan(sb, monthId, plan) {
       .from('month_budgets')
       .upsert({ month_id: monthId, item_id: ch.item_id, budget_amount: proposed }, { onConflict: 'month_id,item_id' });
     if (error) throw error;
+    if (fixedItems.has(ch.item_id)) {
+      const { error: stdErr } = await sb.from('budget_items').update({ budget_amount: proposed }).eq('id', ch.item_id);
+      if (stdErr) throw stdErr;
+    }
     applied.budget_changes++;
   }
 
