@@ -306,3 +306,18 @@ Things in the data that look like mistakes or need a decision (raise with Jarryd
 - For API routes: hit them with `curl` and check the JSON error shape, not just the status.
 - For anything touching `month_actuals`: query the table before and after, and run the action twice to prove it is idempotent.
 - Update this file's section 2 and `DESKTOP_CONTEXT.md` if the state changed.
+
+---
+
+## 9. If this becomes an app (noted 29 Nov 2026)
+
+Jarryd may one day sell this or make it a proper app ("much later on"). Nothing is to be built for that now, but **when a request would make it harder, say so in one line before building it.** What already stands in the way, most significant first:
+
+1. **One household is baked in.** Row-level security allows two email addresses; no budget table has a household or owner column; the planner and categoriser briefs name Jarryd, Charlie, the children, the dogs, the payday pattern and the REAY transfers. An app needs a households table, a household id on every table, security by membership, and briefs built from each household's settings.
+2. **Open banking is personal-use only.** Enable Banking's free tier covers the household's own accounts. Offering bank connections to other people in the UK means FCA authorisation as an account information service, or a commercial agreement with a licensed provider, with costs and contracts attached.
+3. **The front end is one hand-written file.** `index.html` with React from a CDN, no build step, no tests. Fine as an installable web app (it already is one); the App Store or Play Store needs a wrapper (such as Capacitor) at least, and a build step and tests should come first.
+4. **Hosting is on personal tiers.** Vercel Hobby is for personal, non-commercial use, caps the project at 12 functions and 5-minute runs; the Supabase project is shared with an unrelated property app.
+5. **AI cost per user.** About $1 per plan at today's settings (section 2, "Plan settings"); pricing would have to cover it, and the cost work listed there comes first.
+6. **Real financial data.** UK GDPR, a proper privacy policy, a security review, and a private repository (this one is public).
+
+Already app-friendly: installable PWA, Supabase login, the Claude key kept server-side, structured AI output, actuals recomputed from source data rather than edited by hand.
