@@ -1,7 +1,7 @@
 # Reay Family Budget — Context for Debit Order / Utility Management
 
 > Read live by the Home project in Claude Desktop from `D:\Vaab Coding\Budget Tool\DESKTOP_CONTEXT.md`. Updated by Claude Code alongside code changes.
-> Source of truth for the app itself: the `Budget Tool` repo, worked on in Claude Code (the desktop app's Code tab). Last refreshed: 28 Nov 2026 (night).
+> Source of truth for the app itself: the `Budget Tool` repo, worked on in Claude Code (the desktop app's Code tab). Last refreshed: 29 Nov 2026.
 > The budget lines below were read straight from the live database on 28 Nov 2026. They differ a lot from the April 2026 seed and contain some entries that look wrong (flagged at the end). Treat them as "what the app currently holds", not as an agreed plan.
 
 ---
@@ -35,6 +35,8 @@ Monthly, four categories. Variance = budget − actual. Surplus = income − all
 **Variable** (day-to-day, optional targets, £2,099/mo of targets): Food £600 · Travel £600 · Food Extras £150 · Charlie Hair £128.30 · Doggy Day Care £128.30 · Leia Food £100 · Lunches at work £100 · Petrol £100 · Car Parking £90 · Cleaner £70 · Leia Groom £32.50. No target yet (by design): Buy Now Pay Later, Cleaning Products, Golf, Health & Gym, House Renovations, Leia Misc, Lotto, Misc Spending, Outtings, Refunds, Subscriptions Misc, Takeaways, Vaping.
 
 **Savings & debt** (set by each month's confirmed plan, nothing before that): Credit Card Payments (the sum of the plan's card payments) · Goals Funding (the sum of saving-up allocations; net of money brought back from savings).
+
+**Debts (Plan tab):** Halifax Premier Credit (balance transfer at 5.5% until 29 Mar 2027, the rest at 24.4%), Halifax Clarity (24.7%), Amex (33.2%); the Amazon Barclaycard is still to add. Where no minimum is typed the app estimates it from the issuer's rule and the planner recommends payments above it. This budget is a recovery plan: December and January go to the cards and the January commitments (Home Improvement £3,000 total, South Africa trip), savings are held back, then accelerate from about February and with Charlie's April bonus. Each plan includes a month-by-month "road ahead".
 
 **Goals** come in two kinds: *saving up* (money kept in the one savings account; the Emergency Fund is simply its un-earmarked part) and *paying off* (flights, accommodation, a builder: paid in chunks before the date, so the monthly plan recommends a payment rather than a transfer). Paying-off goals are scheduled by their date and come before saving-up goals, which are graded Must / Should / Could / Nice to have. The emergency fund target is a month of essentials (the lines ticked "we'd keep paying this if one of us lost a job") in tiers of 3, then 6, then 12 months.
 Goals as of 28 Nov 2026: **Emergency Fund** (saving up, Must, £2,000 saved = the whole savings balance) · **Home Improvement** (paying off: Jarryd is changing it to £3,000 due by the end of January 2027, with the £1,360 paid in November recorded against it) · **South Africa trip** (paying off, also due by the end of January 2027; Jarryd adding it) · **Man Cave** (saving up, Nice to have, £6,500 by June 2028). Family Holiday was removed. Note: "end of January" money comes from the January budget month, which ends on 24 January.

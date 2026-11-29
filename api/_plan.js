@@ -9,7 +9,7 @@ const PRIORITY = { 1: 'Must', 2: 'Should', 3: 'Could', 4: 'Nice to have' };
 export const PLAN_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['headline', 'last_month', 'income', 'debt', 'goals', 'budget_changes', 'watch_list', 'left_after_plan', 'notes'],
+  required: ['headline', 'last_month', 'income', 'debt', 'goals', 'budget_changes', 'road_ahead', 'watch_list', 'left_after_plan', 'notes'],
   properties: {
     headline: { type: 'string', description: 'One sentence: the state of the household finances and the single most important move this month.' },
     last_month: {
@@ -90,6 +90,16 @@ export const PLAN_SCHEMA = {
         },
       },
     },
+    road_ahead: {
+      type: 'array',
+      description: 'The recovery path for the next 4 to 6 budget months, one entry per month from this one: what clears or lands that month and roughly what goes to savings. Keep each line short and specific in pounds.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['month', 'what'],
+        properties: { month: { type: 'string', description: 'Budget month label, e.g. "January 2027".' }, what: { type: 'string' } },
+      },
+    },
     watch_list: { type: 'array', items: { type: 'string' }, description: 'Short bullets: things to keep an eye on, questions for the household, data that looks wrong.' },
     left_after_plan: { type: 'number', description: 'Pounds expected to be left over after all budgeted outgoings, debt payments and goal allocations. Negative if the plan does not balance.' },
     notes: { type: 'string', description: 'Anything else worth saying, in plain English. Can be empty.' },
@@ -97,6 +107,23 @@ export const PLAN_SCHEMA = {
 };
 
 const money = (v) => Math.round((parseFloat(v) || 0) * 100) / 100;
+
+// Estimated card minimum when none is typed, by issuer (researched 29 Nov 2026; the statement figure always wins):
+// Halifax / Lloyds: 2.5% of the balance, at least £5. American Express: interest + 2% of the balance, at least £25.
+// Barclaycard (Amazon): interest + 1% of the balance, at least £5. Anyone else: interest + 1%, at least £5 (the FCA floor).
+// Never more than the balance itself.
+export function estimateMinimum(d) {
+  const bal = money(d.balance); if (bal <= 0) return { amount: 0, basis: 'nothing owed' };
+  const promo = Math.min(bal, money(d.promo_balance));
+  const interest = ((bal - promo) * (Number(d.apr) || 0) + promo * (Number(d.promo_apr) || 0)) / 1200;
+  const n = (d.name || '').toLowerCase();
+  let amt, basis;
+  if (/halifax|lloyds|bank of scotland|mbna/.test(n)) { amt = Math.max(5, bal * 0.025); basis = 'Halifax/Lloyds rule: 2.5% of the balance, at least £5'; }
+  else if (/amex|american express/.test(n)) { amt = Math.max(25, interest + bal * 0.02); basis = 'American Express rule: interest + 2% of the balance, at least £25'; }
+  else if (/barclay|amazon/.test(n)) { amt = Math.max(5, interest + bal * 0.01); basis = 'Barclaycard rule: interest + 1% of the balance, at least £5'; }
+  else { amt = Math.max(5, interest + bal * 0.01); basis = 'general UK rule: interest + 1% of the balance, at least £5'; }
+  return { amount: money(Math.min(bal, amt)), basis: basis + ' (estimate; the statement figure wins)' };
+}
 
 function dayBefore(iso) {
   if (!iso) return null;
@@ -260,7 +287,9 @@ export async function gatherPlanInput(sb, monthId) {
       // whole calendar months to the end date: one payment per month before it ends
       const monthsLeft = d.promo_end ? (() => { const e = new Date(d.promo_end + 'T00:00:00Z'), n = new Date(); return Math.max(0, (e.getUTCFullYear() - n.getUTCFullYear()) * 12 + e.getUTCMonth() - n.getUTCMonth() - (e.getUTCDate() < n.getUTCDate() ? 1 : 0)); })() : null;
       return {
-        debt_id: d.id, name: d.name, balance, apr_percent: d.apr === null ? null : Number(d.apr), min_payment: d.min_payment === null ? null : money(d.min_payment),
+        debt_id: d.id, name: d.name, balance, apr_percent: d.apr === null ? null : Number(d.apr),
+        ...(d.min_payment === null || d.min_payment === undefined ? (() => { const e = estimateMinimum(d); return { min_payment: e.amount, min_payment_basis: e.basis }; })() : { min_payment: money(d.min_payment), min_payment_basis: 'from the statement' }),
+        monthly_interest_now: money(((balance - promo) * (Number(d.apr) || 0) + promo * (Number(d.promo_apr) || 0)) / 1200),
         full_rate_balance: money(balance - promo),
         promo: promo > 0 ? { balance: promo, apr_percent: d.promo_apr === null ? null : Number(d.promo_apr), ends: d.promo_end, months_left: monthsLeft, monthly_to_clear_in_time: monthsLeft === null ? null : money(promo / Math.max(monthsLeft, 1)) } : null,
         statement_day: d.statement_day, pay_by_day: d.pay_by_day,
@@ -281,6 +310,8 @@ export async function gatherPlanInput(sb, monthId) {
 const SYSTEM = `You are the monthly planner for the Reay family budget (a UK household: Jarryd, Charlie, two young children, two dogs). You get the numbers for the budget month just closed and the month in progress, and you return a plan the family will read, edit and confirm in their app.
 
 How their budget works:
+- Where the household is (stated by Jarryd, Nov 2026): this budget is a recovery plan after a very expensive year with unplanned trips, landing at Christmas. For now the card balances and the upcoming paying-off commitments (Home Improvement and the South Africa trip, both due by the end of January) come first and savings are deliberately held back. Once the trips are paid and the cards come down (from about February), and with Charlie's bonus in the spring, savings should accelerate. Recommend payments above the minimums: the household always pays more than the minimum and wants a recommendation, not the floor. Fill road_ahead with that path month by month: when each card clears, when each commitment is done, when Charlie's bonus lands and what it does, and how the monthly amount to savings grows. Use the plan month's figures and say where it rests on assumptions (commission pay, card spending staying flat).
+- Card minimums: "min_payment_basis" says whether a minimum came from the statement or is an estimate from the issuer's rule; "monthly_interest_now" is what each card costs in interest this month at its current balance.
 - Income varies. Jarryd is paid on commission, so his pay moves month to month: a strong month is not the new normal. Plan on confirmed credits; where his pay has not landed, plan on the budgeted figure and say so. Treat a surplus from a strong month as one-off money for debts and goals, never as a reason to raise spending targets. Charlie gets a bonus once a year, with the first pay of the new tax year (the April payslip).
 - Budget months run payday to payday: Charlie is paid on the 25th and Jarryd on the last working day of the month, so a month's income lands in its first week. Most direct debits also go out in that week.
 - Savings & debt lines show 0 until a plan is confirmed for the month: YOUR debt payments and saving-up allocations become those lines. Do not read a 0 there as "nothing planned by the household".
