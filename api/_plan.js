@@ -352,9 +352,9 @@ export async function generatePlan(sb, monthId) {
     },
     body: JSON.stringify({
       model: 'claude-opus-5-5',
-      max_tokens: 16000,
+      max_tokens: 32000, // thinking counts towards this; 16k was cut off on the first real month
       system: SYSTEM,
-      output_config: { effort: 'high', format: { type: 'json_schema', schema: PLAN_SCHEMA } },
+      output_config: { effort: 'medium', format: { type: 'json_schema', schema: PLAN_SCHEMA } }, // high took ~165s and hit the cap; Vercel stops at 300s
       fallbacks: 'default',
       messages: [
         {
@@ -367,7 +367,7 @@ export async function generatePlan(sb, monthId) {
   if (!response.ok) throw new Error(`Anthropic API error ${response.status}: ${await response.text()}`);
   const data = await response.json();
   if (data.stop_reason === 'refusal') throw new Error(`Claude declined (${data.stop_details?.category || 'unknown'})`);
-  if (data.stop_reason === 'max_tokens') throw new Error('Plan was cut off; try again');
+  if (data.stop_reason === 'max_tokens') throw new Error('The plan ran out of room before it finished. Press Generate again; if it repeats, tell Claude Code.');
   const text = (data.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('').trim();
   const plan = JSON.parse(text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, ''));
 
