@@ -140,7 +140,7 @@ export async function gatherPlanInput(sb, monthId) {
     sb.from('budget_categories').select('id, name, sort_order').order('sort_order'),
     sb.from('budget_items').select('id, name, category_id, budget_amount, sort_order, is_active, is_essential').eq('is_active', true).order('sort_order'),
     sb.from('budget_goals').select('id, name, target_amount, current_amount, target_date, priority, is_active, goal_type').order('sort_order'),
-    sb.from('budget_debts').select('id, name, balance, apr, min_payment, is_active, promo_balance, promo_apr, promo_end, statement_day, pay_by_day').eq('is_active', true).order('sort_order'),
+    sb.from('budget_debts').select('id, name, balance, apr, min_payment, is_active, promo_balance, promo_apr, promo_end, statement_day, pay_by_day, bank_match, updated_at').eq('is_active', true).order('sort_order'),
     sb.from('savings_snapshots').select('as_of, balance').order('as_of', { ascending: false }).limit(1),
     sb.from('plan_household_notes').select('notes').eq('id', 1).maybeSingle(),
   ]);
@@ -151,14 +151,15 @@ export async function gatherPlanInput(sb, monthId) {
   const nextMonth = months[idx + 1] || null;
   const monthIds = [planMonth.id, priorMonth?.id].filter(Boolean);
 
-  const [{ data: actuals }, { data: overrides }, { data: adhoc }, { data: mappings }, { data: oneoffs }, { data: paidRows }, { data: priorPlan }] = await Promise.all([
+  const [{ data: actuals }, { data: overrides }, { data: adhoc }, { data: mappings }, { data: oneoffs }, { data: paidRows }, { data: otherPays }, { data: priorPlan }] = await Promise.all([
     sb.from('month_actuals').select('month_id, item_id, actual_amount').in('month_id', monthIds),
     sb.from('month_budgets').select('month_id, item_id, budget_amount').in('month_id', monthIds),
     sb.from('month_adhoc_income').select('month_id, description, amount').in('month_id', monthIds),
     sb.from('ob_transaction_mappings').select('month_id, confirmed, ignored').in('month_id', monthIds),
     sb.from('month_oneoffs').select('id, month_id, description, amount, goal_id, paid').in('month_id', monthIds),
     // last bank payment per line before the plan month, for when each direct debit is due
-    sb.from('ob_transaction_mappings').select('item_id, ob_transactions(transaction_date, amount)').eq('confirmed', true).eq('ignored', false).not('item_id', 'is', null),
+    sb.from('ob_transaction_mappings').select('item_id, month_id, ob_transactions(transaction_date, amount, description)').eq('confirmed', true).eq('ignored', false).not('item_id', 'is', null),
+    sb.from('debt_payments').select('debt_id, month_id, paid_on, amount, note').eq('month_id', Number(monthId)),
     priorMonth
       ? sb.from('month_plans').select('status, plan, confirmed_at').eq('month_id', priorMonth.id).maybeSingle()
       : Promise.resolve({ data: null }),
@@ -285,6 +286,12 @@ export async function gatherPlanInput(sb, monthId) {
       .filter((g) => g.is_active !== false)
       .map((g) => ({ goal_id: g.id, name: g.name, kind: g.goal_type === 'spend' ? 'paying off' : 'saving up', priority: PRIORITY[g.priority] || 'Should', target: /emergency/i.test(g.name) && tier ? money(tier * essentials.monthly_essentials) : money(g.target_amount), [g.goal_type === 'spend' ? 'paid_so_far' : 'saved_so_far']: money(g.current_amount), target_date: g.target_date })),
     debts: (debts || []).map((d) => {
+      // Card payments already made in the plan month: from the current account (Credit Card Payments lines whose
+      // description contains bank_match) and from other accounts (typed in the Plan tab).
+      const ccIds = new Set((items || []).filter((i) => /credit card/i.test(i.name)).map((i) => i.id));
+      const fromBank = d.bank_match ? (paidRows || []).filter((r) => r.month_id === planMonth.id && ccIds.has(r.item_id) && parseFloat(r.ob_transactions?.amount) < 0 && (r.ob_transactions?.description || '').toUpperCase().includes(d.bank_match.toUpperCase())).map((r) => ({ date: r.ob_transactions.transaction_date, amount: money(Math.abs(parseFloat(r.ob_transactions.amount))), from: 'current account' })) : [];
+      const fromOther = (otherPays || []).filter((x) => x.debt_id === d.id).map((x) => ({ date: x.paid_on, amount: money(x.amount), from: 'another account' + (x.note ? ' (' + x.note + ')' : '') }));
+      const paidList = [...fromBank, ...fromOther].sort((a, b) => (a.date < b.date ? -1 : 1));
       const balance = money(d.balance);
       const promo = Math.min(balance, money(d.promo_balance));
       // whole calendar months to the end date: one payment per month before it ends
@@ -296,6 +303,8 @@ export async function gatherPlanInput(sb, monthId) {
         full_rate_balance: money(balance - promo),
         promo: promo > 0 ? { balance: promo, apr_percent: d.promo_apr === null ? null : Number(d.promo_apr), ends: d.promo_end, months_left: monthsLeft, monthly_to_clear_in_time: monthsLeft === null ? null : money(promo / Math.max(monthsLeft, 1)) } : null,
         statement_day: d.statement_day, pay_by_day: d.pay_by_day,
+        balance_as_of: d.updated_at ? String(d.updated_at).slice(0, 10) : null,
+        paid_this_month: { from_current_account: money(fromBank.reduce((s, x) => s + x.amount, 0)), from_other_accounts: money(fromOther.reduce((s, x) => s + x.amount, 0)), payments: paidList },
       };
     }),
     savings: (() => {
@@ -320,6 +329,7 @@ How their budget works:
 - If the month does not balance once commitments are paid, say plainly how the gap is covered, following household_notes (for example, which card takes the spending; never a card holding a promo balance), and show in road_ahead how it is paid back. A shortfall is not an error to flag; it is part of the plan.
 - Fill road_ahead month by month for the next 4 to 6 months: when each card clears, when each commitment is done, any known income events from household_notes, and how the monthly amount to savings grows. Say where it rests on assumptions (variable pay, card spending staying flat).
 - Income can vary month to month: plan on confirmed credits; where pay has not landed yet, plan on the budgeted figure and say so.
+- Card payments already made: each debt's "paid_this_month" lists payments made in this budget month, from the current account and from other accounts. Your "pay" for a card is its TOTAL for this budget month from all accounts, including what has already gone; the app shows what is still to pay. "balance_as_of" is when the balance was typed: a payment dated after it is not in that balance yet. Payments from other accounts are money from outside this budget, so they do not reduce what is available here; recommend them only if household_notes say that account pays the card.
 - Card minimums: "min_payment_basis" says whether a minimum came from the statement or is an estimate from the issuer's rule; "monthly_interest_now" is what each card costs in interest this month at its current balance.
 - Budget months run payday to payday: Charlie is paid on the 25th and Jarryd on the last working day of the month, so a month's income lands in its first week. Most direct debits also go out in that week.
 - Savings & debt lines show 0 until a plan is confirmed for the month: YOUR debt payments and saving-up allocations become those lines. Do not read a 0 there as "nothing planned by the household".

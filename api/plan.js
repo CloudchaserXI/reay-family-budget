@@ -88,22 +88,9 @@ async function confirmPlan(sb, monthId, plan) {
     applied.goals++;
   }
 
-  for (const d of plan.debt || []) {
-    const amount = num(d.pay);
-    if (!d.debt_id || amount <= 0) continue;
-    const { data: debt } = await sb.from('budget_debts').select('balance, promo_balance').eq('id', d.debt_id).maybeSingle();
-    if (!debt) continue;
-    // A payment clears the full-rate part first (UK allocation rules), then the promo part.
-    const bal = num(debt.balance);
-    const promo = Math.min(bal, num(debt.promo_balance));
-    const toPromo = Math.max(0, amount - (bal - promo));
-    const { error } = await sb
-      .from('budget_debts')
-      .update({ balance: Math.max(0, bal - amount), promo_balance: debt.promo_balance === null ? null : Math.max(0, promo - toPromo), updated_at: new Date().toISOString() })
-      .eq('id', d.debt_id);
-    if (error) throw error;
-    applied.debts++;
-  }
+  // Card balances are not changed here: they are typed from the card apps (the statement cannot see card spending),
+  // and subtracting the plan's payments double-counted any payment already in a typed balance.
+  applied.debts = (plan.debt || []).filter((d) => d.debt_id && num(d.pay) > 0).length;
 
   // The plan sets this month's Savings & debt lines: card payments on "Credit Card Payments",
   // transfers for saving-up goals on "Goals Funding".
@@ -111,7 +98,10 @@ async function confirmPlan(sb, monthId, plan) {
   const commitLine = (re) => (commitItems || []).find((i) => /saving|debt/i.test(i.budget_categories?.name || '') && re.test(i.name));
   const ccLine = commitLine(/credit card/i);
   const gfLine = commitLine(/goals funding/i);
-  const debtTotal = (plan.debt || []).reduce((s, d) => s + Math.max(0, num(d.pay)), 0);
+  // Credit Card Payments is what leaves the current account: the plan's card totals less anything paid from other accounts.
+  const { data: otherPays } = await sb.from('debt_payments').select('amount').eq('month_id', monthId);
+  const otherTotal = (otherPays || []).reduce((s, x) => s + num(x.amount), 0);
+  const debtTotal = Math.max(0, (plan.debt || []).reduce((s, d) => s + Math.max(0, num(d.pay)), 0) - otherTotal);
   const { data: goalRows } = await sb.from('budget_goals').select('id, goal_type').in('id', (plan.goals || []).map((g) => g.goal_id).filter(Boolean));
   const saveTotal = (plan.goals || []).reduce((s, g) => s + ((goalRows || []).find((x) => x.id === g.goal_id)?.goal_type === 'spend' ? 0 : Math.max(0, num(g.allocate))), 0);
   if (ccLine) await sb.from('month_budgets').upsert({ month_id: monthId, item_id: ccLine.id, budget_amount: debtTotal }, { onConflict: 'month_id,item_id' });

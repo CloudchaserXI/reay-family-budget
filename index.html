@@ -1402,7 +1402,17 @@ function Banking({d,session}){
   );
 }
 function Plan({d,session}){
-  const{items,categories,months,monthBudgets,goals,debts,plans,oneoffs,savings=[],selectedMonth,setSelectedMonth,refresh}=d;
+  const{items,categories,months,monthBudgets,goals,debts,plans,oneoffs,savings=[],selectedMonth,setSelectedMonth,refresh,obTransactions=[],obMappings=[],debtPayments=[]}=d;
+  const[otherPay,setOtherPay]=useState(null);
+  // Card payments made in the selected budget month: from the current account (Credit Card Payments lines whose
+  // description contains the card's bank_match) and from other accounts (debt_payments).
+  const paidThisMonth=x=>{if(!selectedMonth)return{bank:0,other:0,list:[]};const cc=new Set(items.filter(i=>/credit card/i.test(i.name)).map(i=>i.id));const list=[];
+    if(x.bank_match){for(const m of obMappings){if(m.month_id!==selectedMonth.id||!m.confirmed||m.ignored||!cc.has(m.item_id))continue;const t=obTransactions.find(t=>t.id===m.transaction_id);if(!t||!(parseFloat(t.amount)<0))continue;if((t.description||'').toUpperCase().includes(x.bank_match.toUpperCase()))list.push({date:t.transaction_date,amount:Math.abs(parseFloat(t.amount)),from:'bank'});}}
+    for(const p of debtPayments){if(p.debt_id===x.id&&p.month_id===selectedMonth.id)list.push({id:p.id,date:p.paid_on,amount:parseFloat(p.amount)||0,from:'other',note:p.note});}
+    list.sort((a,b)=>a.date<b.date?-1:1);
+    return{bank:list.filter(p=>p.from==='bank').reduce((s,p)=>s+p.amount,0),other:list.filter(p=>p.from==='other').reduce((s,p)=>s+p.amount,0),list};};
+  const saveOtherPay=async()=>{if(!otherPay||!selectedMonth||!(parseFloat(otherPay.amount)>0))return;const{error:e}=await sb.from('debt_payments').insert({debt_id:otherPay.debtId,month_id:selectedMonth.id,paid_on:otherPay.date||toISO(new Date()),amount:parseFloat(otherPay.amount),note:otherPay.note||null});if(e){setError(e.message);return;}setOtherPay(null);await refresh();};
+  const removeOtherPay=async id=>{if(!confirm('Remove this payment?'))return;await sb.from('debt_payments').delete().eq('id',id);await refresh();};
   const[notesText,setNotesText]=useState(null);const[notesSaved,setNotesSaved]=useState('');const[notesOpen,setNotesOpen]=useState(false);
   useEffect(()=>{if(!sb||notesText!==null)return;sb.from('plan_household_notes').select('notes').eq('id',1).maybeSingle().then(({data})=>{const t=data?.notes||'';setNotesText(t);setNotesSaved(t);});},[]);
   const saveNotes=async()=>{const{error:e}=await sb.from('plan_household_notes').upsert({id:1,notes:notesText||'',updated_at:new Date().toISOString()});if(e){setError(e.message);return;}setNotesSaved(notesText||'');};
@@ -1435,13 +1445,16 @@ function Plan({d,session}){
   const cardInterest=(x,pay=0)=>{const bal=parseFloat(x.balance)||0;const promo=Math.min(bal,parseFloat(x.promo_balance)||0);const apr=parseFloat(x.apr)||0,papr=parseFloat(x.promo_apr)||0;
     const p=Math.max(0,parseFloat(pay)||0);const full=bal-promo;const full2=Math.max(0,full-p);const promo2=Math.max(0,promo-Math.max(0,p-full));
     return{now:(full*apr+promo*papr)/1200,after:(full2*apr+promo2*papr)/1200};};
-  const interestSummary=plan=>{let now=0,after=0;for(const x of debts.filter(d=>d.is_active!==false)){const row=(plan?.debt||[]).find(r=>r.debt_id===x.id);const c=cardInterest(x,row?row.pay:0);now+=c.now;after+=c.after;}return{now,after,saved:now-after};};
+  // What a plan payment still has to do to this card's typed balance: the part not yet paid, plus payments made after the balance was typed.
+  const stillToPay=(x,pay)=>{const pm=paidThisMonth(x);return Math.max(0,(parseFloat(pay)||0)-pm.bank-pm.other);};
+  const reducesBalanceBy=(x,pay)=>{const pm=paidThisMonth(x);const asOf=x.updated_at?String(x.updated_at).slice(0,10):'';const after=pm.list.filter(p=>p.date>asOf).reduce((s,p)=>s+p.amount,0);return stillToPay(x,pay)+after;};
+  const interestSummary=plan=>{let now=0,after=0;for(const x of debts.filter(d=>d.is_active!==false)){const row=(plan?.debt||[]).find(r=>r.debt_id===x.id);const c=cardInterest(x,row?reducesBalanceBy(x,row.pay):0);now+=c.now;after+=c.after;}return{now,after,saved:now-after};};
   const toggleKeep=i=>{const next=JSON.parse(JSON.stringify(draft));next.budget_changes[i].skip=!next.budget_changes[i].skip;setDraft(next);};
   // A change to a Fixed line is a new expected amount from now on; anything else applies to this month only.
   const changeIsStanding=c=>{const it=items.find(x=>x.id===c.item_id);return !!it&&categoryKind(categories.find(k=>k.id===it.category_id)?.name)==='fixed';};
   const saveDebt=async()=>{
     if(!debtForm?.name?.trim())return;setSavingDebt(true);
-    const row={name:debtForm.name.trim(),balance:parseFloat(debtForm.balance)||0,apr:debtForm.apr===''?null:parseFloat(debtForm.apr),min_payment:debtForm.min===''?null:parseFloat(debtForm.min),promo_balance:(debtForm.promoBalance===''||debtForm.promoBalance==null?null:parseFloat(debtForm.promoBalance)),promo_apr:(debtForm.promoApr===''||debtForm.promoApr==null?null:parseFloat(debtForm.promoApr)),promo_end:debtForm.promoEnd||null,statement_day:(debtForm.stmtDay===''||debtForm.stmtDay==null?null:parseInt(debtForm.stmtDay,10)),pay_by_day:(debtForm.payBy===''||debtForm.payBy==null?null:parseInt(debtForm.payBy,10)),updated_at:new Date().toISOString()};
+    const row={name:debtForm.name.trim(),balance:parseFloat(debtForm.balance)||0,apr:debtForm.apr===''?null:parseFloat(debtForm.apr),min_payment:debtForm.min===''?null:parseFloat(debtForm.min),promo_balance:(debtForm.promoBalance===''||debtForm.promoBalance==null?null:parseFloat(debtForm.promoBalance)),promo_apr:(debtForm.promoApr===''||debtForm.promoApr==null?null:parseFloat(debtForm.promoApr)),promo_end:debtForm.promoEnd||null,statement_day:(debtForm.stmtDay===''||debtForm.stmtDay==null?null:parseInt(debtForm.stmtDay,10)),bank_match:(debtForm.bankMatch||'').trim()||null,pay_by_day:(debtForm.payBy===''||debtForm.payBy==null?null:parseInt(debtForm.payBy,10)),updated_at:new Date().toISOString()};
     if(debtForm.id)await sb.from('budget_debts').update(row).eq('id',debtForm.id);else await sb.from('budget_debts').insert({...row,sort_order:debts.length+1});
     await refresh();setSavingDebt(false);setDebtForm(null);
   };
@@ -1544,11 +1557,20 @@ function Plan({d,session}){
       activeDebts.length>0&&React.createElement('table',{className:'w-full text-sm mb-3'},
         React.createElement('thead',null,React.createElement('tr',{className:'text-left text-slate-500 border-b border-slate-200'},React.createElement('th',{className:'py-2 font-medium'},'Debt'),React.createElement('th',{className:'py-2 pl-6 font-medium text-right w-28'},'Balance'),React.createElement('th',{className:'py-2 pl-6 font-medium text-right w-20'},'APR'),React.createElement('th',{className:'py-2 pl-6 font-medium text-right w-24'},'Minimum'),React.createElement('th',{className:'w-28'}))),
         React.createElement('tbody',null,...activeDebts.map(x=>React.createElement('tr',{key:x.id,className:'border-b border-slate-100 align-top'},
-          React.createElement('td',{className:'py-3'},React.createElement('p',{className:'font-medium text-slate-800'},x.name),debtDetail(x)),
-          React.createElement('td',{className:'py-3 pl-6 text-right font-semibold text-slate-800 tabular-nums whitespace-nowrap'},gbp2(x.balance)),
+          React.createElement('td',{className:'py-3'},React.createElement('p',{className:'font-medium text-slate-800'},x.name),debtDetail(x),(()=>{const pm=paidThisMonth(x);return React.createElement('div',{className:'mt-1 text-xs text-slate-400 font-normal'},
+            React.createElement('p',null,React.createElement('span',{className:'inline-block w-14 mr-2 text-slate-500'},'Paid'),(pm.bank+pm.other>0?gbp2(pm.bank+pm.other)+' this month'+(pm.list.length?': '+pm.list.map(p=>gbp2(p.amount)+' on '+shortDate(p.date)+(p.from==='other'?' (other account'+(p.note?', '+p.note:'')+')':'')).join(', '):''):'nothing yet this month')),
+            pm.list.filter(p=>p.from==='other').map(p=>React.createElement('button',{key:p.id,onClick:()=>removeOtherPay(p.id),className:'ml-16 mr-2 text-[11px] text-slate-400 hover:text-red-600'},'remove '+gbp2(p.amount))),
+            otherPay&&otherPay.debtId===x.id?React.createElement('div',{className:'flex flex-wrap gap-2 items-center mt-1 ml-16'},
+              React.createElement('input',{type:'number',step:'0.01',placeholder:'£',value:otherPay.amount,onChange:e=>setOtherPay({...otherPay,amount:e.target.value}),className:'w-24 border border-slate-300 rounded px-2 py-1 text-xs'}),
+              React.createElement('input',{type:'date',value:otherPay.date,onChange:e=>setOtherPay({...otherPay,date:e.target.value}),className:'border border-slate-300 rounded px-2 py-1 text-xs'}),
+              React.createElement('input',{placeholder:'note (optional)',value:otherPay.note,onChange:e=>setOtherPay({...otherPay,note:e.target.value}),className:'w-36 border border-slate-300 rounded px-2 py-1 text-xs'}),
+              React.createElement('button',{onClick:saveOtherPay,className:'bg-navy-800 text-white text-xs px-3 py-1 rounded'},'Save'),
+              React.createElement('button',{onClick:()=>setOtherPay(null),className:'text-xs text-slate-500'},'Cancel')):
+            React.createElement('button',{onClick:()=>setOtherPay({debtId:x.id,amount:'',date:toISO(new Date()),note:''}),className:'ml-16 text-[11px] text-navy-800 hover:underline'},'+ paid from another account'));})()),
+          React.createElement('td',{className:'py-3 pl-6 text-right font-semibold text-slate-800 tabular-nums whitespace-nowrap'},gbp2(x.balance),x.updated_at&&React.createElement('span',{className:'block text-[10px] font-normal text-slate-400'},'as of '+shortDate(String(x.updated_at).slice(0,10)))),
           React.createElement('td',{className:'py-3 pl-6 text-right text-slate-600 tabular-nums whitespace-nowrap'},x.apr===null||x.apr===undefined?'—':parseFloat(x.apr).toFixed(1)+'%'),
           React.createElement('td',{className:'py-3 pl-6 text-right tabular-nums whitespace-nowrap text-slate-600'},x.min_payment===null||x.min_payment===undefined?React.createElement('span',{title:'Estimated from the card issuer\'s rule; type the figure from the statement to replace it'},'~'+gbp2(estMinimum(x)),React.createElement('span',{className:'block text-[10px] text-slate-400'},'estimate')):gbp2(x.min_payment)),
-          React.createElement('td',{className:'py-3 pl-6 text-right whitespace-nowrap'},React.createElement('button',{onClick:()=>setDebtForm({id:x.id,name:x.name,balance:x.balance,apr:x.apr??'',min:x.min_payment??'',promoBalance:x.promo_balance??'',promoApr:x.promo_apr??'',promoEnd:x.promo_end||'',stmtDay:x.statement_day??'',payBy:x.pay_by_day??''}),className:'text-xs text-navy-800 hover:underline mr-3'},'Edit'),React.createElement('button',{onClick:()=>removeDebt(x.id),className:'text-xs text-slate-400 hover:text-red-600'},'Remove'))
+          React.createElement('td',{className:'py-3 pl-6 text-right whitespace-nowrap'},React.createElement('button',{onClick:()=>setDebtForm({id:x.id,name:x.name,balance:x.balance,apr:x.apr??'',min:x.min_payment??'',promoBalance:x.promo_balance??'',promoApr:x.promo_apr??'',promoEnd:x.promo_end||'',stmtDay:x.statement_day??'',payBy:x.pay_by_day??'',bankMatch:x.bank_match||''}),className:'text-xs text-navy-800 hover:underline mr-3'},'Edit'),React.createElement('button',{onClick:()=>removeDebt(x.id),className:'text-xs text-slate-400 hover:text-red-600'},'Remove'))
         )))
       ),
       debtForm?React.createElement('div',{className:'grid grid-cols-2 sm:grid-cols-5 gap-2 items-end bg-slate-50 border border-slate-200 rounded-lg p-3'},
@@ -1561,9 +1583,10 @@ function Plan({d,session}){
         React.createElement('div',null,React.createElement('label',{className:'block text-xs text-slate-500 mb-1'},'Promo APR %'),React.createElement('input',{type:'number',step:'0.1',placeholder:'0',value:debtForm.promoApr,onChange:e=>setDebtForm({...debtForm,promoApr:e.target.value}),className:'w-full border border-slate-300 rounded-lg px-2 py-1.5 text-sm'})),
         React.createElement('div',null,React.createElement('label',{className:'block text-xs text-slate-500 mb-1'},'Promo ends'),React.createElement('input',{type:'date',value:debtForm.promoEnd,onChange:e=>setDebtForm({...debtForm,promoEnd:e.target.value}),className:'w-full border border-slate-300 rounded-lg px-2 py-1.5 text-sm'})),
         React.createElement('div',null,React.createElement('label',{className:'block text-xs text-slate-500 mb-1'},'Statement day'),React.createElement('input',{type:'number',min:1,max:31,placeholder:'e.g. 15',value:debtForm.stmtDay,onChange:e=>setDebtForm({...debtForm,stmtDay:e.target.value}),className:'w-full border border-slate-300 rounded-lg px-2 py-1.5 text-sm'})),
+        React.createElement('div',{className:'col-span-2'},React.createElement('label',{className:'block text-xs text-slate-500 mb-1'},'How a payment to it shows on the Lloyds statement'),React.createElement('input',{placeholder:'e.g. HALIFAX CLARITY',value:debtForm.bankMatch||'',onChange:e=>setDebtForm({...debtForm,bankMatch:e.target.value}),className:'w-full border border-slate-300 rounded-lg px-2 py-1.5 text-sm'})),
         React.createElement('div',null,React.createElement('label',{className:'block text-xs text-slate-500 mb-1'},'Pay by day'),React.createElement('input',{type:'number',min:1,max:31,placeholder:'e.g. 10',value:debtForm.payBy,onChange:e=>setDebtForm({...debtForm,payBy:e.target.value}),className:'w-full border border-slate-300 rounded-lg px-2 py-1.5 text-sm'})),
         React.createElement('div',{className:'flex gap-2 col-span-2 sm:col-span-5 sm:justify-end'},React.createElement('button',{onClick:()=>setDebtForm(null),className:'text-sm text-slate-500 px-3 py-1.5'},'Cancel'),React.createElement('button',{onClick:saveDebt,disabled:savingDebt,className:'bg-navy-800 text-white text-sm px-4 py-1.5 rounded-lg disabled:opacity-50'},savingDebt?'Saving…':'Save'))
-      ):React.createElement('button',{onClick:()=>setDebtForm({name:'',balance:'',apr:'',min:'',promoBalance:'',promoApr:'',promoEnd:'',stmtDay:'',payBy:''}),className:'text-sm font-medium text-navy-800 hover:underline'},'+ Add a debt')
+      ):React.createElement('button',{onClick:()=>setDebtForm({name:'',balance:'',apr:'',min:'',promoBalance:'',promoApr:'',promoEnd:'',stmtDay:'',payBy:'',bankMatch:''}),className:'text-sm font-medium text-navy-800 hover:underline'},'+ Add a debt')
     )),
     section('📌 One-offs in '+(selectedMonth?.month_label||'this month'),React.createElement('div',null,
       monthOneoffs.length===0&&!oneoffForm&&React.createElement('p',{className:'text-sm text-slate-500 mb-3'},'Nothing irregular expected. Add known costs that are not part of the standing budget: a car service, a holiday balance, a birthday. Link one to a goal when it is paid from that goal\'s savings.'),
@@ -1605,7 +1628,7 @@ function Plan({d,session}){
           'Card interest: about ',React.createElement('b',null,gbp(is.now)+' a month'),' at today\'s balances; ',React.createElement('b',null,gbp(is.after)),' on what is left after these payments. ',
           is.saved>0.5?React.createElement('span',{className:'text-emerald-700 font-semibold'},'That is '+gbp(is.saved)+' a month less, about '+gbp(is.saved*12)+' over a year if the balances stay down.'):null);})(),
         (draft.debt||[]).length===0?React.createElement('p',{className:'text-sm text-slate-500'},'No debts recorded.'):
-        React.createElement('div',{className:'divide-y divide-slate-100'},...draft.debt.map((x,i)=>React.createElement('div',{key:i,className:'py-3 flex flex-wrap items-center gap-3'},React.createElement('div',{className:'flex-1 min-w-[12rem]'},React.createElement('p',{className:'font-medium text-slate-800'},x.name,(()=>{const d0=debts.find(d=>d.id===x.debt_id);if(!d0)return null;const c=cardInterest(d0,x.pay);return React.createElement('span',{className:'ml-2 text-xs font-normal text-slate-400'},'interest '+gbp(c.now)+' → '+gbp(c.after)+' a month');})()),React.createElement('p',{className:'text-xs text-slate-500'},x.rationale)),numInput(x.pay,v=>setNum('debt',i,'pay',v),confirmed)))),
+        React.createElement('div',{className:'divide-y divide-slate-100'},...draft.debt.map((x,i)=>React.createElement('div',{key:i,className:'py-3 flex flex-wrap items-center gap-3'},React.createElement('div',{className:'flex-1 min-w-[12rem]'},React.createElement('p',{className:'font-medium text-slate-800'},x.name,(()=>{const d0=debts.find(d=>d.id===x.debt_id);if(!d0)return null;const c=cardInterest(d0,reducesBalanceBy(d0,x.pay));return React.createElement('span',{className:'ml-2 text-xs font-normal text-slate-400'},'interest '+gbp(c.now)+' → '+gbp(c.after)+' a month');})()),React.createElement('p',{className:'text-xs text-slate-500'},x.rationale),(()=>{const d0=debts.find(d=>d.id===x.debt_id);if(!d0)return null;const pm=paidThisMonth(d0);const done=pm.bank+pm.other;return React.createElement('p',{className:'text-xs mt-0.5 '+(done>0?'text-emerald-700':'text-slate-400')},'Total for the month '+gbp2(parseFloat(x.pay)||0)+' · paid so far '+gbp2(done)+' · still to pay '+gbp2(stillToPay(d0,x.pay)));})()),numInput(x.pay,v=>setNum('debt',i,'pay',v),confirmed)))),
         React.createElement('p',{className:'text-xs text-slate-400 mt-2'},'Total '+gbp(sumKey(draft.debt,'pay'))+(ccBudget?' · Credit Card Payments budget this month '+gbp(ccBudget):''))
       ),React.createElement('span',{className:'text-sm font-semibold text-slate-700'},gbp(sumKey(draft.debt,'pay')))),
       section('🎯 Goal allocations',React.createElement('div',null,
@@ -1674,7 +1697,7 @@ function App(){
   const[debts,setDebts]=useState([]);
   const[plans,setPlans]=useState([]);
   const[oneoffs,setOneoffs]=useState([]);
-  const[savings,setSavings]=useState([]);
+  const[savings,setSavings]=useState([]);const[debtPayments,setDebtPayments]=useState([]);
 
   useEffect(()=>{
     const demoMode=localStorage.getItem('demo_session')==='true';
@@ -1737,9 +1760,9 @@ function App(){
       const demo=generateDemoData();
       setCategories(demo.categories);setAllItems(demo.items);setItems(demo.items);setMonths(demo.months);
       setActuals(demo.actuals);setMonthBudgets(demo.monthBudgets);setGoals(demo.goals);setAdhocList(demo.adhocList);
-      setObTransactions(demo.obTransactions);setObMappings(demo.obMappings);setDebts(demo.debts);setPlans(demo.plans);setOneoffs(demo.oneoffs);setSavings(demo.savings);
+      setObTransactions(demo.obTransactions);setObMappings(demo.obMappings);setDebts(demo.debts);setPlans(demo.plans);setOneoffs(demo.oneoffs);setSavings(demo.savings);setDebtPayments([]);
     }else{
-      const[c,i,m,a,mb,g,ai,ot,om,db,pl,oo,sv]=await Promise.all([
+      const[c,i,m,a,mb,g,ai,ot,om,db,pl,oo,sv,dp]=await Promise.all([
         sb.from('budget_categories').select('*').order('sort_order'),
         sb.from('budget_items').select('*').order('sort_order'),
         sb.from('budget_months').select('*').order('month_date'),
@@ -1753,10 +1776,11 @@ function App(){
         sb.from('month_plans').select('*'),
         sb.from('month_oneoffs').select('*').order('created_at'),
         sb.from('savings_snapshots').select('*').order('as_of',{ascending:false}).limit(24),
+        sb.from('debt_payments').select('*').order('paid_on'),
       ]);
       setCategories(c.data||[]);setAllItems(i.data||[]);setItems((i.data||[]).filter(x=>x.is_active!==false));setMonths(m.data||[]);
       setActuals(a.data||[]);setMonthBudgets(mb.data||[]);setGoals(g.data||[]);setAdhocList(ai.data||[]);
-      setObTransactions(ot.data||[]);setObMappings(om.data||[]);setDebts(db.data||[]);setPlans(pl.data||[]);setOneoffs(oo.data||[]);setSavings(sv.data||[]);
+      setObTransactions(ot.data||[]);setObMappings(om.data||[]);setDebts(db.data||[]);setPlans(pl.data||[]);setOneoffs(oo.data||[]);setSavings(sv.data||[]);setDebtPayments(dp.data||[]);
     }
     setLoading(false);
   },[generateDemoData]);
@@ -1770,7 +1794,7 @@ function App(){
   if(authLoading)return React.createElement('div',{className:'min-h-screen flex flex-col items-center justify-center gap-4 bg-slate-100'},React.createElement(Spinner),React.createElement('p',{className:'text-slate-500 text-sm'},'Loading…'));
   if(!session)return React.createElement(Login);
 
-  const shared={categories,items,allItems,months,actuals,monthBudgets,adhocList,goals,selectedMonth,setSelectedMonth,refresh,obTransactions,obMappings,debts,plans,oneoffs,savings,patchMappings:fn=>setObMappings(prev=>fn(prev))};
+  const shared={categories,items,allItems,months,actuals,monthBudgets,adhocList,goals,selectedMonth,setSelectedMonth,refresh,obTransactions,obMappings,debts,plans,oneoffs,savings,debtPayments,patchMappings:fn=>setObMappings(prev=>fn(prev))};
 
   if(loading)return React.createElement('div',{className:'min-h-screen flex flex-col items-center justify-center gap-4 bg-slate-100'},
     React.createElement(Spinner),React.createElement('p',{className:'text-slate-600 font-medium'},'Loading Reay Family Budget…')
