@@ -10,7 +10,7 @@ export default async function handler(req, res) {
 
     const { data: connection, error: queryError } = await sb
       .from('ob_connections')
-      .select('status, consent_expiry, last_pull_at, institution_id')
+      .select('status, consent_expiry, last_pull_at, institution_id, accounts')
       .eq('user_id', userId)
       .maybeSingle();
     if (queryError) throw queryError;
@@ -27,6 +27,9 @@ export default async function handler(req, res) {
       institution: connection.institution_id,
       daysUntilExpiry,
       lastPullAt: connection.last_pull_at,
+      consentExpiry: connection.consent_expiry,
+      // Linked accounts with the last balance read (no account numbers are stored).
+      accounts: (connection.accounts || []).map((a) => ({ uid: a.uid, name: a.name, product: a.product, type: a.cash_account_type, balance: a.balance ?? null, balanceAt: a.balance_at || null })),
     });
   } catch (err) {
     console.error('Status error:', err.message);

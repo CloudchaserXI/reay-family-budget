@@ -266,3 +266,28 @@ export async function crossSourceKeys(sb, userId, { excludePrefix, fromDate }) {
   }
   return keys;
 }
+
+// Drops rows the other source already holds: a bank-feed line that was imported from a CSV, or a CSV line the feed
+// already delivered. The two sources describe the same payment differently, so match on amount (to the penny, same
+// sign) and date: same day first, then within 2 days (booking vs posting dates). Each held line is used once, so two
+// genuine £5 payments still both count. otherSource 'csv' = held lines from CSV imports; 'api' = held feed lines.
+export async function dropAlreadyHeld(sb, userId, rows, { fromDate, otherSource, dateOf = (r) => r.transaction_date, amountOf = (r) => r.amount } = {}) {
+  if (!rows.length) return rows;
+  const earliest = rows.reduce((m, r) => (dateOf(r) < m ? dateOf(r) : m), dateOf(rows[0]));
+  const from = new Date(new Date((fromDate && fromDate < earliest ? fromDate : earliest) + 'T00:00:00Z').getTime() - 3 * 864e5).toISOString().slice(0, 10);
+  const { data } = await sb.from('ob_transactions').select('provider_transaction_id, transaction_date, amount').eq('user_id', userId).gte('transaction_date', from);
+  const isCsv = (id) => String(id).startsWith('csv:');
+  const pool = (data || []).filter((t) => (otherSource === 'csv' ? isCsv(t.provider_transaction_id) : !isCsv(t.provider_transaction_id)))
+    .map((t) => ({ date: t.transaction_date, pence: Math.round(parseFloat(t.amount) * 100), used: false }));
+  const days = (a, b) => Math.abs(Date.parse(a + 'T00:00:00Z') - Date.parse(b + 'T00:00:00Z')) / 864e5;
+  const held = new Set();
+  for (const pass of [0, 2]) {
+    rows.forEach((r, i) => {
+      if (held.has(i)) return;
+      const pence = Math.round(parseFloat(amountOf(r)) * 100);
+      const hit = pool.find((p) => !p.used && p.pence === pence && days(p.date, dateOf(r)) <= pass);
+      if (hit) { hit.used = true; held.add(i); }
+    });
+  }
+  return rows.filter((_, i) => !held.has(i));
+}

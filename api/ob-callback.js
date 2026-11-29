@@ -1,7 +1,7 @@
 import { eb, createSupabase } from './_enablebanking.js';
 
-// Enable Banking redirects the user back here after they consent at their bank:
-//   /api/ob-callback?code=<code>&state=<userId>   (or ?error=... on failure)
+// Enable Banking redirects back here after consent at the bank:
+//   /api/ob-callback?code=<code>&state=<random state from ob-auth-url>   (or ?error=... on failure)
 export default async function handler(req, res) {
   try {
     const { code, state, error } = req.query;
@@ -11,41 +11,38 @@ export default async function handler(req, res) {
     }
     if (!code || !state) return res.redirect('/?ob=error');
 
-    const userId = String(state);
     const sb = await createSupabase();
-
-    // Exchange the one-time code for a session listing the linked accounts.
-    const session = await eb('/sessions', {
-      method: 'POST',
-      body: JSON.stringify({ code }),
-    });
-    if (!session.ok || !session.body?.session_id) {
-      throw new Error(`Session creation failed: ${session.status} ${JSON.stringify(session.body)}`);
+    // The state was generated and stored when this user started the consent; anything else is rejected.
+    const { data: pending } = await sb.from('ob_connections').select('user_id').eq('auth_state', String(state)).maybeSingle();
+    if (!pending) {
+      console.error('Callback with unknown state');
+      return res.redirect('/?ob=error');
     }
 
-    // `accounts` may be uid strings or objects depending on the bank; normalise
-    // to the account UID used by GET /accounts/{uid}/transactions.
-    const accountIds = (session.body.accounts || [])
-      .map((a) => (typeof a === 'string' ? a : a.uid || a.account_id || a.identification_hash))
-      .filter(Boolean);
+    // Exchange the one-time code for a session listing the linked accounts (their details are only shown here).
+    const session = await eb('/sessions', { method: 'POST', body: JSON.stringify({ code }) });
+    if (!session.ok || !session.body?.session_id) throw new Error(`Session creation failed: ${session.status} ${JSON.stringify(session.body)}`);
 
+    const accounts = (session.body.accounts || []).map((a) => (typeof a === 'string'
+      ? { uid: a }
+      : { uid: a.uid || a.identification_hash, name: a.name || a.details || null, product: a.product || null, cash_account_type: a.cash_account_type || null, currency: a.currency || null, identification_hash: a.identification_hash || null }))
+      .filter((a) => a.uid);
     const validUntil = session.body.access?.valid_until || null;
-    const linked = accountIds.length > 0;
+    const linked = accounts.length > 0;
 
     const update = {
       session_id: session.body.session_id,
-      account_ids: accountIds,
+      account_ids: accounts.map((a) => a.uid),
+      accounts,
+      auth_state: null,
       status: linked ? 'connected' : 'pending',
       updated_at: new Date().toISOString(),
     };
     if (validUntil) update.consent_expiry = validUntil;
-
-    const { error: updateError } = await sb
-      .from('ob_connections')
-      .update(update)
-      .eq('user_id', userId);
+    const { error: updateError } = await sb.from('ob_connections').update(update).eq('user_id', pending.user_id);
     if (updateError) throw new Error(`DB error: ${updateError.message}`);
 
+    console.log('Connected ' + JSON.stringify(accounts.map((a) => ({ name: a.name, type: a.cash_account_type, product: a.product }))));
     res.redirect(linked ? '/?ob=connected' : '/?ob=error');
   } catch (err) {
     console.error('Callback error:', err.message);

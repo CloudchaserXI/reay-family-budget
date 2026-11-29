@@ -135,7 +135,7 @@ function dayBefore(iso) {
 
 // Builds the data snapshot for the plan month and the month before it.
 export async function gatherPlanInput(sb, monthId) {
-  const [{ data: months }, { data: categories }, { data: items }, { data: goals }, { data: debts }, { data: savingsRows }, { data: notesRow }] = await Promise.all([
+  const [{ data: months }, { data: categories }, { data: items }, { data: goals }, { data: debts }, { data: savingsRows }, { data: notesRow }, { data: feedRows }] = await Promise.all([
     sb.from('budget_months').select('id, month_label, month_date, start_date').order('month_date', { ascending: true }),
     sb.from('budget_categories').select('id, name, sort_order').order('sort_order'),
     sb.from('budget_items').select('id, name, category_id, budget_amount, sort_order, is_active, is_essential').eq('is_active', true).order('sort_order'),
@@ -143,6 +143,7 @@ export async function gatherPlanInput(sb, monthId) {
     sb.from('budget_debts').select('id, name, balance, apr, min_payment, is_active, promo_balance, promo_apr, promo_end, statement_day, pay_by_day, bank_match, updated_at').eq('is_active', true).order('sort_order'),
     sb.from('savings_snapshots').select('as_of, balance').order('as_of', { ascending: false }).limit(1),
     sb.from('plan_household_notes').select('notes').eq('id', 1).maybeSingle(),
+    sb.from('ob_connections').select('accounts, last_pull_at').eq('status', 'connected'),
   ]);
   const idx = (months || []).findIndex((m) => m.id === Number(monthId));
   if (idx < 0) throw new Error('Month not found');
@@ -194,6 +195,8 @@ export async function gatherPlanInput(sb, monthId) {
     const oneoffsStill = oneOffRows.filter((o) => !o.paid && !o.goal_id).map((o) => ({ description: o.description, amount: money(o.amount) }));
     return {
       bank_data_up_to: dataUpTo || null,
+      // The real current-account balance from the bank feed, when connected (cards are under debts).
+      current_account_balance: (() => { const accs = (feedRows || []).flatMap((r) => r.accounts || []).filter((a) => a.cash_account_type !== 'CARD' && a.balance != null); return accs.length ? accs.map((a) => ({ account: a.name || a.product || 'current account', balance: money(a.balance), as_of: a.balance_at || null })) : null; })(),
       days_since_payday: startIso ? Math.max(0, Math.round((Date.parse(new Date().toISOString().slice(0, 10)) - Date.parse(startIso)) / 864e5)) : null,
       income_received: received,
       income_still_expected: stillIn,
@@ -352,7 +355,7 @@ How their budget works:
 - If the month does not balance once commitments are paid, say plainly how the gap is covered, following household_notes (for example, which card takes the spending; never a card holding a promo balance), and show in road_ahead how it is paid back. A shortfall is not an error to flag; it is part of the plan.
 - Fill road_ahead month by month for the next 4 to 6 months: when each card clears, when each commitment is done, any known income events from household_notes, and how the monthly amount to savings grows. Say where it rests on assumptions (variable pay, card spending staying flat).
 - Income can vary month to month: plan on confirmed credits; where pay has not landed yet, plan on the budgeted figure and say so.
-- Plan from today, not from payday. "plan_month.position_today" is where the month stands on the latest bank data (bank_data_up_to): income received and still expected, what has already gone out (direct debits, card payments and savings moves, day-to-day spending), the cash left from this month's money, and the direct debits and one-offs still to come. Every recommendation is for the rest of the month: count what is already done as done (say so briefly, e.g. "£200 already paid to Clarity on 26 Nov"), never recommend money that has already been spent, and work the arithmetic from cash left + income still expected − what is still due. Anything after bank_data_up_to is unknown to you: say what date your figures run to.
+- Plan from today, not from payday. "plan_month.position_today" is where the month stands on the latest bank data (bank_data_up_to): income received and still expected, what has already gone out (direct debits, card payments and savings moves, day-to-day spending), the cash left from this month's money (and, when the bank feed is connected, the real current_account_balance, which wins if the two differ), and the direct debits and one-offs still to come. Every recommendation is for the rest of the month: count what is already done as done (say so briefly, e.g. "£200 already paid to Clarity on 26 Nov"), never recommend money that has already been spent, and work the arithmetic from cash left + income still expected − what is still due. Anything after bank_data_up_to is unknown to you: say what date your figures run to.
 - Card payments already made: each debt's "paid_this_month" lists payments made in this budget month, from the current account and from other accounts. Your "pay" for a card is its TOTAL for this budget month from all accounts, including what has already gone; the app shows what is still to pay. "balance_as_of" is when the balance was typed: a payment dated after it is not in that balance yet. Payments from other accounts are money from outside this budget, so they do not reduce what is available here; recommend them only if household_notes say that account pays the card.
 - Card minimums: "min_payment_basis" says whether a minimum came from the statement or is an estimate from the issuer's rule; "monthly_interest_now" is what each card costs in interest this month at its current balance.
 - Budget months run payday to payday: Charlie is paid on the 25th and Jarryd on the last working day of the month, so a month's income lands in its first week. Most direct debits also go out in that week.

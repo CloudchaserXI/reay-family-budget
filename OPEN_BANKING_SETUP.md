@@ -47,58 +47,44 @@ Enable Banking doesn't use a simple API key. Your app authenticates by signing a
 
 ---
 
-## Step 2 — Add environment variables in Vercel
+## Step 2 — Add three settings in Vercel
 
-Vercel dashboard → project **reay-family-budget** → **Settings → Environment Variables**. Add these for the **Production** environment:
+Vercel → project **reay-family-budget** → **Settings → Environment Variables**, environment **Production**:
 
 | Variable | Value |
 |---|---|
-| `ENABLEBANKING_APP_ID` | the Application ID from Step 1 |
-| `ENABLEBANKING_PRIVATE_KEY` | the full contents of the private-key `.pem` file (include the `-----BEGIN PRIVATE KEY-----` / `-----END PRIVATE KEY-----` lines) |
-| `CRON_SECRET` | any long random string (secures the daily pull) |
-| `SUPABASE_URL` | `https://pajlrdnhldmixcxbfqis.supabase.co` |
-| `SUPABASE_SERVICE_ROLE_KEY` | Supabase dashboard → Project Settings → API → `service_role` key |
-| `ANTHROPIC_API_KEY` | *(optional)* enables AI auto-categorisation of transactions |
+|  | the Application ID from Step 1 |
+|  | the whole private-key  file, including the BEGIN / END lines (a single line with literal 
+ also works) |
+|  | a long random string; PowerShell:  |
 
-Notes:
-- Paste the **whole** private key. Vercel accepts multi-line values; the code also tolerates a single-line value with literal `\n` in place of newlines, so either form works.
-- The first five are required. Without `ANTHROPIC_API_KEY`, transactions still pull and store — they just won't be auto-categorised (you'd categorise them in the Banking tab).
-- `APP_URL` is optional — it defaults to `https://reay-family-budget.vercel.app`. Set it only for a custom domain.
+,  and  are already set. Type the secrets in yourself; never paste them into a chat.
 
 ---
 
 ## Step 3 — Redeploy
 
-Environment variables only apply to **new** deployments. Either:
-- Vercel → **Deployments** → latest → **⋯ → Redeploy**, or
-- push any commit (Vercel auto-deploys `master`).
+Settings only reach new deployments: Vercel → **Deployments** → latest → **⋯ → Redeploy** (or Claude Code redeploys for you).
 
 ---
 
 ## Step 4 — Connect Lloyds
 
-1. Open the app → **Banking** tab → **Connect Bank**.
-2. Pick **Lloyds** from the dropdown.
-3. Click **Connect Bank** → you'll be sent to Lloyds's secure login to approve **read-only** access.
-4. You should land back on the app with **✓ Bank connected**.
-5. Pull transactions (the daily 6am cron does this automatically, or trigger it now):
-   ```
-   curl -X POST https://reay-family-budget.vercel.app/api/ob-pull \
-     -H "Content-Type: application/json" \
-     -d '{"userId":"<your-supabase-user-id>"}'
-   ```
-   (Your user ID is the `sub` in your login session, or find it in Supabase → Authentication → Users.)
-6. Confirm transactions appear in the Banking tab.
+1. App → **Banking** → **Connect a bank directly** → pick **Lloyds** → **Connect Bank**.
+2. Approve read-only access at Lloyds. One consent should cover the current account and both Halifax cards.
+3. You land back on the app; Banking shows **Lloyds connected**, the linked accounts and their balances.
+4. Press **Pull now** for the first pull (after that it runs every morning at 6). The first pull starts three days before the newest line already imported from a CSV, and lines the CSV already brought in are matched (same amount, date within 2 days, each once) rather than stored twice.
+5. Plan tab → each card → **Edit** → **Balance from the bank feed**: pick the matching card account. From then on every pull writes that card's balance.
 
-> Want a dry run first? Repeat Step 4 but choose a **sandbox/mock** bank if one appears in the dropdown — it accepts test logins and returns fake transactions.
+What comes in: **transactions from the current account only**. Card accounts give their **balance** only; their purchases are not itemised, because the card payments already sit on the Credit Card Payments line (itemising cards would need that line to become a transfer: a separate decision).
 
 ---
 
 ## Good to know
 
 - **Consent lasts ~90 days.** UK open banking rules require re-approval; the app tracks `consent_expiry`, flips the status to `expired`, and you just reconnect when prompted. The actual granted window is read back from Enable Banking and stored.
-- **Rate limits.** The free tier allows a limited number of pulls per account per day — plenty for the once-daily cron. Avoid hammering `ob-pull` while testing.
+- **Rate limits.** Many banks allow about 4 background fetches per account per day; Pull now says so if the bank refuses. The daily cron uses one.
 - **Amounts.** Enable Banking returns a positive amount plus a `credit_debit_indicator` (`DBIT`/`CRDT`). The code stores debits as negative and the app treats the absolute value as spend — matching the previous behaviour.
-- **Security note.** `ob-pull` trusts a `userId` passed on-demand (carried over from the original design). Fine for a private 2-person app with open RLS; tighten to verify the Supabase JWT if you ever widen access.
+- **Security.** The on-demand pull (Pull now) only runs for the signed-in user (Supabase token); the cron uses CRON_SECRET. Consent starts with the signed-in user and a random state; the user id never travels in the URL.
 - **AI model.** `api/ob-categorise.js` references a Claude model string. If categorisation errors on an unknown model, update that string to a current model.
 - **Pricing caveat.** Enable Banking's free/Restricted Production tier is intended exactly for personal/own-account use; confirm the current limits during signup.

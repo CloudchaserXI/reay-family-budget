@@ -1,4 +1,4 @@
-import { createSupabase, verifyUser, monthIdFor, ensureMonthsThrough, crossSourceKeys, crossSourceKey } from './_enablebanking.js';
+import { createSupabase, verifyUser, monthIdFor, ensureMonthsThrough, dropAlreadyHeld } from './_enablebanking.js';
 import { parseStatementCsv } from './_statement.js';
 import { categoriseTransactions } from './_categorise.js';
 
@@ -37,21 +37,17 @@ export default async function handler(req, res) {
     const months = await ensureMonthsThrough(sb, newest);
     if (!months?.length) return res.status(400).json({ error: 'No budget months exist yet. Add a month first.' });
 
-    // Lines the bank API has already delivered must not be stored twice.
-    const apiKeys = await crossSourceKeys(sb, userId, { excludePrefix: 'csv:', fromDate: cutoff || null });
     let skipped = 0;
-    let heldByApi = 0;
-    const rows = parsed.rows.filter((r) => {
+    const inRange = parsed.rows.filter((r) => {
       if ((cutoff && r.date < cutoff) || !monthIdFor(months, r.date)) {
         skipped++;
         return false;
       }
-      if (apiKeys.has(crossSourceKey(r.date, r.amount, r.description))) {
-        heldByApi++;
-        return false;
-      }
       return true;
     });
+    // Lines the bank feed has already delivered must not be stored twice (matched on amount and date, each once).
+    const rows = await dropAlreadyHeld(sb, userId, inRange, { fromDate: cutoff || null, otherSource: 'api', dateOf: (r) => r.date, amountOf: (r) => r.amount });
+    const heldByApi = inRange.length - rows.length;
 
     const summary = {
       filename: filename || null,
