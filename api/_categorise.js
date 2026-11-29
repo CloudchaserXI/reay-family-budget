@@ -48,7 +48,7 @@ export async function categoriseTransactions(sb, { transactions, items, months, 
   const { data: fixedCat } = await sb.from('budget_categories').select('id').ilike('name', 'fixed%').maybeSingle();
   const fixedItemIds = new Set(items.filter((i) => i.category_id && i.category_id === fixedCat?.id).map((i) => i.id));
 
-  const { data: ruleRows } = await sb.from('ob_descriptor_rules').select('id, pattern, action, item_id');
+  const { data: ruleRows } = await sb.from('ob_descriptor_rules').select('id, pattern, action, item_id, review_credits');
   const rules = new Map((ruleRows || []).map((r) => [r.pattern, r]));
 
   const saveMapping = async (tx, { itemId, confidence, source, confirmed, ignored }) => {
@@ -78,6 +78,11 @@ export async function categoriseTransactions(sb, { transactions, items, months, 
   const hitRuleIds = [];
   for (const tx of transactions) {
     const rule = rules.get(normaliseDescription(tx.description));
+    // Money in from a payee marked review_credits (e.g. Charlie: savings back or a Vinted sale) is suggested, never confirmed.
+    if (rule && rule.review_credits && parseFloat(tx.amount) > 0 && rule.action !== 'ignore') {
+      await saveMapping(tx, { itemId: validItemIds.has(rule.item_id) ? rule.item_id : null, confidence: 0.5, source: 'rule-review', confirmed: false, ignored: false });
+      continue;
+    }
     if (rule && (rule.action === 'ignore' || validItemIds.has(rule.item_id))) {
       const ignored = rule.action === 'ignore';
       const ok = await saveMapping(tx, { itemId: ignored ? null : rule.item_id, confidence: 1, source: 'rule', confirmed: !ignored, ignored });

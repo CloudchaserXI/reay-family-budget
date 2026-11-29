@@ -85,7 +85,14 @@ export default async function handler(req, res) {
 
     // Learn from the decision so the same payee never needs review again.
     // (Undoing a confirmation removes the rule instead.)
-    if (body.learn !== false && tx.description) {
+    // A payee whose money in is always reviewed keeps its rule as it is: deciding one credit (savings or a sale)
+    // must not change how money out to that payee is filed.
+    let keepRule = false;
+    if (parseFloat(tx.amount) > 0 && tx.description) {
+      const { data: r } = await sb.from('ob_descriptor_rules').select('review_credits').eq('pattern', normaliseDescription(tx.description)).maybeSingle();
+      keepRule = !!r?.review_credits;
+    }
+    if (body.learn !== false && tx.description && !keepRule) {
       if (nowCounted) await learnRule(sb, { description: tx.description, itemId: next.item_id, action: 'map', source: 'confirm' });
       else if (next.ignored) await learnRule(sb, { description: tx.description, action: 'ignore', source: 'skip' });
       else if (wasCounted) await sb.from('ob_descriptor_rules').delete().eq('pattern', normaliseDescription(tx.description));
