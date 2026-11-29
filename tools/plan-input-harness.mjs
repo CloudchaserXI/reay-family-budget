@@ -26,6 +26,7 @@ const { gatherPlanInput } = await import(pathToFileURL(planFile).href);
 const input = await gatherPlanInput(sb, 5);
 const pm = input.plan_month;
 console.log(JSON.stringify({
+  position_today: pm.position_today,
   money_model: pm.money_model,
   fixed_lines_to_check: pm.fixed_lines_to_check,
   fixed_due_later: pm.fixed_due_later,

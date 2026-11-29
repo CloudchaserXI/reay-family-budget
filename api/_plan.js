@@ -181,6 +181,28 @@ export async function gatherPlanInput(sb, monthId) {
     return new Date(Date.UTC(y, mo, Math.min(day, dim))).toISOString().slice(0, 10);
   };
   const plus4 = (iso) => new Date(new Date(iso + 'T00:00:00Z').getTime() + 4 * 864e5).toISOString().slice(0, 10);
+  // Where the month in progress stands on the latest bank data: in, out by kind, cash left from this month's
+  // money, and what is still due in and out. All from confirmed bank lines (plus any cash amounts typed).
+  const dataUpTo = (paidRows || []).reduce((mx, r) => { const d = r.ob_transactions?.transaction_date; return d && d > mx ? d : mx; }, '');
+  const positionToday = ({ lines, kindOf, income, adhocRows, oneOffRows, dueLater, fixedReview, startIso }) => {
+    const got = (k) => money(lines.filter((l) => kindOf(l.category) === k).reduce((s, l) => s + (l.actual || 0), 0));
+    const adhoc = money(adhocRows.reduce((s, a) => s + (parseFloat(a.amount) || 0), 0));
+    const received = money(got('income') + adhoc);
+    const stillIn = income.map((l) => ({ line: l.name, expected: money(Math.max(0, (l.budget || 0) - (l.actual || 0))) })).filter((x) => x.expected > 0);
+    const out = { direct_debits_paid: got('fixed'), card_payments_and_savings_moved: got('commit'), day_to_day_spent: got('variable') };
+    const fixedStill = [...dueLater.map((x) => ({ line: x.line, amount: x.expected, due: x.due })), ...fixedReview.filter((x) => x.status === 'missing').map((x) => ({ line: x.line, amount: x.expected, due: x.usually_due || 'overdue' }))];
+    const oneoffsStill = oneOffRows.filter((o) => !o.paid && !o.goal_id).map((o) => ({ description: o.description, amount: money(o.amount) }));
+    return {
+      bank_data_up_to: dataUpTo || null,
+      days_since_payday: startIso ? Math.max(0, Math.round((Date.parse(new Date().toISOString().slice(0, 10)) - Date.parse(startIso)) / 864e5)) : null,
+      income_received: received,
+      income_still_expected: stillIn,
+      gone_out_so_far: out,
+      cash_left_from_this_months_money: money(received - out.direct_debits_paid - out.card_payments_and_savings_moved - out.day_to_day_spent),
+      direct_debits_still_to_go: { total: money(fixedStill.reduce((s, x) => s + (x.amount || 0), 0)), lines: fixedStill },
+      one_offs_still_to_pay_from_income: { total: money(oneoffsStill.reduce((s, x) => s + x.amount, 0)), items: oneoffsStill },
+    };
+  };
   const catName = (id) => (categories || []).find((c) => c.id === id)?.name || 'Other';
   const linesFor = (m) => {
     if (!m) return null;
@@ -239,6 +261,7 @@ export async function gatherPlanInput(sb, monthId) {
       adhoc_income: adhocRows.map((a) => ({ description: a.description, amount: money(a.amount) })),
       bank_transactions: { confirmed: maps.filter((x) => x.confirmed && !x.ignored).length, pending_review: maps.filter((x) => !x.confirmed && !x.ignored).length },
       lines,
+      ...(m === planMonth ? { position_today: positionToday({ lines, kindOf, income, adhocRows, oneOffRows, dueLater, fixedReview, startIso }) } : {}),
     };
   };
 
@@ -329,6 +352,7 @@ How their budget works:
 - If the month does not balance once commitments are paid, say plainly how the gap is covered, following household_notes (for example, which card takes the spending; never a card holding a promo balance), and show in road_ahead how it is paid back. A shortfall is not an error to flag; it is part of the plan.
 - Fill road_ahead month by month for the next 4 to 6 months: when each card clears, when each commitment is done, any known income events from household_notes, and how the monthly amount to savings grows. Say where it rests on assumptions (variable pay, card spending staying flat).
 - Income can vary month to month: plan on confirmed credits; where pay has not landed yet, plan on the budgeted figure and say so.
+- Plan from today, not from payday. "plan_month.position_today" is where the month stands on the latest bank data (bank_data_up_to): income received and still expected, what has already gone out (direct debits, card payments and savings moves, day-to-day spending), the cash left from this month's money, and the direct debits and one-offs still to come. Every recommendation is for the rest of the month: count what is already done as done (say so briefly, e.g. "£200 already paid to Clarity on 26 Nov"), never recommend money that has already been spent, and work the arithmetic from cash left + income still expected − what is still due. Anything after bank_data_up_to is unknown to you: say what date your figures run to.
 - Card payments already made: each debt's "paid_this_month" lists payments made in this budget month, from the current account and from other accounts. Your "pay" for a card is its TOTAL for this budget month from all accounts, including what has already gone; the app shows what is still to pay. "balance_as_of" is when the balance was typed: a payment dated after it is not in that balance yet. Payments from other accounts are money from outside this budget, so they do not reduce what is available here; recommend them only if household_notes say that account pays the card.
 - Card minimums: "min_payment_basis" says whether a minimum came from the statement or is an estimate from the issuer's rule; "monthly_interest_now" is what each card costs in interest this month at its current balance.
 - Budget months run payday to payday: Charlie is paid on the 25th and Jarryd on the last working day of the month, so a month's income lands in its first week. Most direct debits also go out in that week.
