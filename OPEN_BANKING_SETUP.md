@@ -53,12 +53,15 @@ Vercel → project **reay-family-budget** → **Settings → Environment Variabl
 
 | Variable | Value |
 |---|---|
-|  | the Application ID from Step 1 |
-|  | the whole private-key  file, including the BEGIN / END lines (a single line with literal 
- also works) |
-|  | a long random string; PowerShell:  |
+| `ENABLEBANKING_APP_ID` | the Application ID from Step 1 |
+| `ENABLEBANKING_PRIVATE_KEY` | the whole private-key `.pem` file, including the BEGIN / END lines (one line with literal `\n` also works) |
+| `CRON_SECRET` | a long random string (PowerShell command below) |
 
-,  and  are already set. Type the secrets in yourself; never paste them into a chat.
+```powershell
+-join ((48..57)+(65..90)+(97..122) | Get-Random -Count 40 | ForEach-Object {[char]$_})
+```
+
+`SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` and `ANTHROPIC_API_KEY` are already set. Type the secrets in yourself; never paste them into a chat.
 
 ---
 
