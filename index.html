@@ -1403,6 +1403,9 @@ function Banking({d,session}){
 }
 function Plan({d,session}){
   const{items,categories,months,monthBudgets,goals,debts,plans,oneoffs,savings=[],selectedMonth,setSelectedMonth,refresh}=d;
+  const[notesText,setNotesText]=useState(null);const[notesSaved,setNotesSaved]=useState('');const[notesOpen,setNotesOpen]=useState(false);
+  useEffect(()=>{if(!sb||notesText!==null)return;sb.from('plan_household_notes').select('notes').eq('id',1).maybeSingle().then(({data})=>{const t=data?.notes||'';setNotesText(t);setNotesSaved(t);});},[]);
+  const saveNotes=async()=>{const{error:e}=await sb.from('plan_household_notes').upsert({id:1,notes:notesText||'',updated_at:new Date().toISOString()});if(e){setError(e.message);return;}setNotesSaved(notesText||'');};
   const[generating,setGenerating]=useState(false);const[confirming,setConfirming]=useState(false);const[error,setError]=useState('');const[notice,setNotice]=useState('');
   const[draft,setDraft]=useState(null);const[draftKey,setDraftKey]=useState('');
   const[debtForm,setDebtForm]=useState(null);const[savingDebt,setSavingDebt]=useState(false);
@@ -1520,6 +1523,17 @@ function Plan({d,session}){
       (checkin.lines_at_risk||[]).length>0&&React.createElement('table',{className:'w-full text-sm mt-3'},React.createElement('tbody',null,...checkin.lines_at_risk.map((h,i)=>React.createElement('tr',{key:i,className:'border-t border-slate-200/60 align-top'},React.createElement('td',{className:'py-1.5 text-slate-800 font-medium'},h.line),React.createElement('td',{className:'py-1.5 text-right text-slate-600 whitespace-nowrap'},gbp(h.actual)+' of '+gbp(h.budget)),React.createElement('td',{className:'py-1.5 pl-4 text-slate-600'},h.note))))),
       (checkin.suggestions||[]).length>0&&React.createElement('ul',{className:'list-disc pl-5 text-sm text-slate-700 mt-3 space-y-1'},...checkin.suggestions.map((s,i)=>React.createElement('li',{key:i},s)))
     ),
+    section('🧭 What Claude should know',React.createElement('div',null,
+      React.createElement('p',{className:'text-xs text-slate-400 mb-2'},'Your own rules and answers for the planner: how you handle a short month, what is settled, what not to suggest. It reads this every time and will not ask about anything answered here.'),
+      notesOpen?React.createElement('div',null,
+        React.createElement('textarea',{value:notesText||'',onChange:e=>setNotesText(e.target.value),rows:14,className:'w-full border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-800 leading-relaxed'}),
+        React.createElement('div',{className:'flex gap-3 justify-end mt-2'},
+          React.createElement('button',{onClick:()=>{setNotesText(notesSaved);setNotesOpen(false);},className:'text-sm text-slate-500 px-3 py-1.5'},'Cancel'),
+          React.createElement('button',{onClick:async()=>{await saveNotes();setNotesOpen(false);},disabled:(notesText||'')===notesSaved,className:'bg-navy-800 text-white text-sm px-4 py-1.5 rounded-lg disabled:opacity-50'},'Save'))):
+      React.createElement('div',null,
+        React.createElement('p',{className:'text-sm text-slate-600 whitespace-pre-line line-clamp-4'},notesSaved||'Nothing written yet.'),
+        React.createElement('button',{onClick:()=>setNotesOpen(true),className:'text-sm text-navy-800 hover:underline mt-2'},notesSaved?'Read / edit':'Write notes'))
+    )),
     section('💳 Debts',React.createElement('div',null,
       activeDebts.length===0&&!debtForm&&React.createElement('p',{className:'text-sm text-slate-500 mb-3'},'No debts recorded. Add the credit card balance so the plan can weigh repayments against the savings goals.'),
       activeDebts.length>0&&React.createElement('table',{className:'w-full text-sm mb-3'},

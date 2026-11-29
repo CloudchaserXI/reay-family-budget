@@ -100,7 +100,7 @@ export const PLAN_SCHEMA = {
         properties: { month: { type: 'string', description: 'Budget month label, e.g. "January 2027".' }, what: { type: 'string' } },
       },
     },
-    watch_list: { type: 'array', items: { type: 'string' }, description: 'Short bullets: things to keep an eye on, questions for the household, data that looks wrong.' },
+    watch_list: { type: 'array', items: { type: 'string' }, description: 'Short bullets: things to keep an eye on and data that looks wrong. A question for the household only when its answer would change this plan and it is not answered in household_notes or the data; at most two.' },
     left_after_plan: { type: 'number', description: 'Pounds expected to be left over after all budgeted outgoings, debt payments and goal allocations. Negative if the plan does not balance.' },
     notes: { type: 'string', description: 'Anything else worth saying, in plain English. Can be empty.' },
   },
@@ -134,13 +134,14 @@ function dayBefore(iso) {
 
 // Builds the data snapshot for the plan month and the month before it.
 export async function gatherPlanInput(sb, monthId) {
-  const [{ data: months }, { data: categories }, { data: items }, { data: goals }, { data: debts }, { data: savingsRows }] = await Promise.all([
+  const [{ data: months }, { data: categories }, { data: items }, { data: goals }, { data: debts }, { data: savingsRows }, { data: notesRow }] = await Promise.all([
     sb.from('budget_months').select('id, month_label, month_date, start_date').order('month_date', { ascending: true }),
     sb.from('budget_categories').select('id, name, sort_order').order('sort_order'),
     sb.from('budget_items').select('id, name, category_id, budget_amount, sort_order, is_active, is_essential').eq('is_active', true).order('sort_order'),
     sb.from('budget_goals').select('id, name, target_amount, current_amount, target_date, priority, is_active, goal_type').order('sort_order'),
     sb.from('budget_debts').select('id, name, balance, apr, min_payment, is_active, promo_balance, promo_apr, promo_end, statement_day, pay_by_day').eq('is_active', true).order('sort_order'),
     sb.from('savings_snapshots').select('as_of, balance').order('as_of', { ascending: false }).limit(1),
+    sb.from('plan_household_notes').select('notes').eq('id', 1).maybeSingle(),
   ]);
   const idx = (months || []).findIndex((m) => m.id === Number(monthId));
   if (idx < 0) throw new Error('Month not found');
@@ -274,6 +275,7 @@ export async function gatherPlanInput(sb, monthId) {
 
   return {
     today: new Date().toISOString().slice(0, 10),
+    household_notes: notesRow?.notes || '(none written yet)',
     emergency_cover: { ...essentials, emergency_fund_saved: efSaved, months_covered: monthsCovered, current_tier_months: tier, current_tier_target: tier ? money(tier * essentials.monthly_essentials) : null, phase },
     // (the Emergency Fund's "target" in goals[] below is overridden with the tier target)
     plan_month: linesFor(planMonth),
@@ -310,9 +312,12 @@ export async function gatherPlanInput(sb, monthId) {
 const SYSTEM = `You are the monthly planner for the Reay family budget (a UK household: Jarryd, Charlie, two young children, two dogs). You get the numbers for the budget month just closed and the month in progress, and you return a plan the family will read, edit and confirm in their app.
 
 How their budget works:
-- Where the household is (stated by Jarryd, Nov 2026): this budget is a recovery plan after a very expensive year with unplanned trips, landing at Christmas. For now the card balances and the upcoming paying-off commitments (Home Improvement and the South Africa trip, both due by the end of January) come first and savings are deliberately held back. Once the trips are paid and the cards come down (from about February), and with Charlie's bonus in the spring, savings should accelerate. Recommend payments above the minimums: the household always pays more than the minimum and wants a recommendation, not the floor. Fill road_ahead with that path month by month: when each card clears, when each commitment is done, when Charlie's bonus lands and what it does, and how the monthly amount to savings grows. Use the plan month's figures and say where it rests on assumptions (commission pay, card spending staying flat).
+- "household_notes" is written by the household itself: where they are, how their income behaves, how they handle a short month, and questions they have already answered. Follow it; where it differs from the general guidance below, it wins. Never ask about anything it already answers, and never suggest something it rules out.
+- Recommendations must be things the household can actually do this month: how much to pay each card and when, how much to move to or from savings, spending targets, and the timing of payments within the month. Recommend card payments above the minimums: the household wants a recommendation, not the floor.
+- If the month does not balance once commitments are paid, say plainly how the gap is covered, following household_notes (for example, which card takes the spending; never a card holding a promo balance), and show in road_ahead how it is paid back. A shortfall is not an error to flag; it is part of the plan.
+- Fill road_ahead month by month for the next 4 to 6 months: when each card clears, when each commitment is done, any known income events from household_notes, and how the monthly amount to savings grows. Say where it rests on assumptions (variable pay, card spending staying flat).
+- Income can vary month to month: plan on confirmed credits; where pay has not landed yet, plan on the budgeted figure and say so.
 - Card minimums: "min_payment_basis" says whether a minimum came from the statement or is an estimate from the issuer's rule; "monthly_interest_now" is what each card costs in interest this month at its current balance.
-- Income varies. Jarryd is paid on commission, so his pay moves month to month: a strong month is not the new normal. Plan on confirmed credits; where his pay has not landed, plan on the budgeted figure and say so. Treat a surplus from a strong month as one-off money for debts and goals, never as a reason to raise spending targets. Charlie gets a bonus once a year, with the first pay of the new tax year (the April payslip).
 - Budget months run payday to payday: Charlie is paid on the 25th and Jarryd on the last working day of the month, so a month's income lands in its first week. Most direct debits also go out in that week.
 - Savings & debt lines show 0 until a plan is confirmed for the month: YOUR debt payments and saving-up allocations become those lines. Do not read a 0 there as "nothing planned by the household".
 - Categories: Income; Fixed (direct debits: the budget figure is the EXPECTED amount, so the questions are "did it go out?" and "has it changed?", never over/under); Variable (day-to-day spend: a budget figure is an optional target, 0 means no target yet, and the real limit is money_model.available_for_day_to_day); Savings & debt (planned transfers: "Goals Funding" is the pot split across the goals, "Credit Card Payments" is money sent to the cards; the cards' own spending is not on this statement). Treat "fixed_lines_to_check" as questions for the household: a missing one may have been cancelled, a changed one may need its expected amount updated. "fixed_due_later" lists direct debits not yet due this month, with the date each usually goes out: they are expected, not missing; plan on them.
@@ -325,7 +330,6 @@ How their budget works:
 - One-offs are known irregular costs for the month (car service, holiday balance, a birthday). One paid from "this month income" comes off the money available before any allocation. One linked to a goal is paid from that goal's savings: it does not hit this month's income, but it shows the goal is being spent and may need topping up.
 - Two kinds of goal. "saving up": money stays in the single savings account (the Emergency Fund is simply its un-earmarked part); an allocation is a transfer to savings and sits inside the Goals Funding line. "paying off": a cost settled in instalments before its date (flights, accommodation, a builder); an allocation is a payment that leaves the account this month, on top of Goals Funding, and it reduces what is available for day-to-day. Keep the two apart in your arithmetic.
 - Goal urgency: the gap to fund is target minus saved (or total cost minus paid); spread it over the months left to the target date. A goal due within two months that still has a gap is urgent whatever its grade. A goal already past its date with a gap needs a decision, not silent funding.
-- Household preference, stated by Jarryd and Charlie: split spare money between paying down the card and building cash savings. Do not recommend putting everything against the card even though its interest is higher; they want a liquid buffer and the emergency fund growing. Mention the interest cost of that choice at most once, in the watch list, when the card APR is high.
 - "savings" is the real savings account balance as last entered, with what the goals claim between them. Unallocated money is either a cash buffer (they want one) or spare to put against a goal or the card; if the goals claim more than the balance, say so in the watch list rather than planning on it.
 - "actual" is null where nothing has been recorded yet. Early in a month that is normal. If the prior month has no actuals at all, say the review is not possible yet rather than inventing one.
 
