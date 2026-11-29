@@ -1467,10 +1467,13 @@ function Plan({d,session}){
   const ordinal=n=>n+(['th','st','nd','rd'][(n%100>10&&n%100<14)?0:(n%10<4?n%10:0)]);
   // Whole calendar months from today to the date (29 Nov to 29 Mar = 4 payments: Dec, Jan, Feb, Mar).
   const monthsLeft=d=>{const e=new Date(d+'T00:00:00'),n=new Date();return Math.max(0,(e.getFullYear()-n.getFullYear())*12+e.getMonth()-n.getMonth()-(e.getDate()<n.getDate()?1:0));};
-  const debtDetail=x=>{const bits=[];const pb=parseFloat(x.promo_balance)||0;
-    if(pb>0){const left=x.promo_end?monthsLeft(x.promo_end):null;bits.push(gbp(pb)+' at '+(x.promo_apr===null||x.promo_apr===undefined?'a promo rate':parseFloat(x.promo_apr).toFixed(1)+'%')+(x.promo_end?' until '+longDate(x.promo_end)+(left!==null?' · '+left+' months left, '+gbp(pb/Math.max(left,1))+' a month clears it':''):'')+'; '+gbp(Math.max(0,(parseFloat(x.balance)||0)-pb))+' at the full rate');}
-    if(x.statement_day||x.pay_by_day)bits.push([x.statement_day?'statement on the '+ordinal(x.statement_day):null,x.pay_by_day?'pay by the '+ordinal(x.pay_by_day):null].filter(Boolean).join(', '));
-    return bits.length?React.createElement('p',{className:'text-xs text-slate-400 font-normal'},bits.join(' · ')):null;};
+  const debtDetail=x=>{const rows=[];const pb=parseFloat(x.promo_balance)||0;const bal=parseFloat(x.balance)||0;
+    const pct=v=>v===null||v===undefined||v===''?null:parseFloat(v).toFixed(1)+'%';
+    if(pb>0){const left=x.promo_end?monthsLeft(x.promo_end):null;
+      rows.push(['Promo',[gbp(pb)+(pct(x.promo_apr)?' at '+pct(x.promo_apr):''),x.promo_end?'until '+longDate(x.promo_end):null,left!==null?left+' month'+(left===1?'':'s')+' left':null,left!==null?gbp(pb/Math.max(left,1))+' a month clears it':null].filter(Boolean).join(' · ')]);
+      rows.push(['Full rate',gbp(Math.max(0,bal-pb))+(pct(x.apr)?' at '+pct(x.apr):'')]);}
+    if(x.statement_day||x.pay_by_day)rows.push(['Dates',[x.statement_day?'statement on the '+ordinal(x.statement_day):null,x.pay_by_day?'pay by the '+ordinal(x.pay_by_day):null].filter(Boolean).join(' · ')]);
+    return rows.length?React.createElement('div',{className:'mt-1 space-y-0.5'},...rows.map(([k,v])=>React.createElement('p',{key:k,className:'text-xs text-slate-400 font-normal flex gap-2'},React.createElement('span',{className:'w-14 shrink-0 text-slate-500'},k),React.createElement('span',null,v)))):null;};
   return React.createElement('div',{className:'fade-in space-y-6'},
     React.createElement('div',{className:'flex flex-wrap items-center justify-between gap-3'},
       React.createElement('div',null,React.createElement('h2',{className:'text-xl font-bold text-slate-800'},'🧭 Plan'),React.createElement('p',{className:'text-slate-400 text-sm mt-0.5'},'Review last month, then decide this month\'s debt payments, goal allocations and budget tweaks')),
@@ -1495,13 +1498,13 @@ function Plan({d,session}){
     section('💳 Debts',React.createElement('div',null,
       activeDebts.length===0&&!debtForm&&React.createElement('p',{className:'text-sm text-slate-500 mb-3'},'No debts recorded. Add the credit card balance so the plan can weigh repayments against the savings goals.'),
       activeDebts.length>0&&React.createElement('table',{className:'w-full text-sm mb-3'},
-        React.createElement('thead',null,React.createElement('tr',{className:'text-left text-slate-500 border-b border-slate-200'},React.createElement('th',{className:'py-2 font-medium'},'Debt'),React.createElement('th',{className:'py-2 font-medium text-right'},'Balance'),React.createElement('th',{className:'py-2 font-medium text-right'},'APR'),React.createElement('th',{className:'py-2 font-medium text-right'},'Minimum'),React.createElement('th',null))),
-        React.createElement('tbody',null,...activeDebts.map(x=>React.createElement('tr',{key:x.id,className:'border-b border-slate-100'},
-          React.createElement('td',{className:'py-2 text-slate-800'},x.name,debtDetail(x)),
-          React.createElement('td',{className:'py-2 text-right font-medium text-slate-800 align-top'},gbp2(x.balance)),
-          React.createElement('td',{className:'py-2 text-right text-slate-600'},x.apr===null||x.apr===undefined?'—':parseFloat(x.apr).toFixed(1)+'%'),
-          React.createElement('td',{className:'py-2 text-right text-slate-600'},x.min_payment===null||x.min_payment===undefined?'—':gbp2(x.min_payment)),
-          React.createElement('td',{className:'py-2 text-right whitespace-nowrap'},React.createElement('button',{onClick:()=>setDebtForm({id:x.id,name:x.name,balance:x.balance,apr:x.apr??'',min:x.min_payment??'',promoBalance:x.promo_balance??'',promoApr:x.promo_apr??'',promoEnd:x.promo_end||'',stmtDay:x.statement_day??'',payBy:x.pay_by_day??''}),className:'text-xs text-navy-800 hover:underline mr-3'},'Edit'),React.createElement('button',{onClick:()=>removeDebt(x.id),className:'text-xs text-slate-400 hover:text-red-600'},'Remove'))
+        React.createElement('thead',null,React.createElement('tr',{className:'text-left text-slate-500 border-b border-slate-200'},React.createElement('th',{className:'py-2 font-medium'},'Debt'),React.createElement('th',{className:'py-2 pl-6 font-medium text-right w-28'},'Balance'),React.createElement('th',{className:'py-2 pl-6 font-medium text-right w-20'},'APR'),React.createElement('th',{className:'py-2 pl-6 font-medium text-right w-24'},'Minimum'),React.createElement('th',{className:'w-28'}))),
+        React.createElement('tbody',null,...activeDebts.map(x=>React.createElement('tr',{key:x.id,className:'border-b border-slate-100 align-top'},
+          React.createElement('td',{className:'py-3'},React.createElement('p',{className:'font-medium text-slate-800'},x.name),debtDetail(x)),
+          React.createElement('td',{className:'py-3 pl-6 text-right font-semibold text-slate-800 tabular-nums whitespace-nowrap'},gbp2(x.balance)),
+          React.createElement('td',{className:'py-3 pl-6 text-right text-slate-600 tabular-nums whitespace-nowrap'},x.apr===null||x.apr===undefined?'—':parseFloat(x.apr).toFixed(1)+'%'),
+          React.createElement('td',{className:'py-3 pl-6 text-right tabular-nums whitespace-nowrap '+(x.min_payment===null||x.min_payment===undefined?'text-amber-600':'text-slate-600')},x.min_payment===null||x.min_payment===undefined?'not set':gbp2(x.min_payment)),
+          React.createElement('td',{className:'py-3 pl-6 text-right whitespace-nowrap'},React.createElement('button',{onClick:()=>setDebtForm({id:x.id,name:x.name,balance:x.balance,apr:x.apr??'',min:x.min_payment??'',promoBalance:x.promo_balance??'',promoApr:x.promo_apr??'',promoEnd:x.promo_end||'',stmtDay:x.statement_day??'',payBy:x.pay_by_day??''}),className:'text-xs text-navy-800 hover:underline mr-3'},'Edit'),React.createElement('button',{onClick:()=>removeDebt(x.id),className:'text-xs text-slate-400 hover:text-red-600'},'Remove'))
         )))
       ),
       debtForm?React.createElement('div',{className:'grid grid-cols-2 sm:grid-cols-5 gap-2 items-end bg-slate-50 border border-slate-200 rounded-lg p-3'},
