@@ -77,16 +77,17 @@ export const PLAN_SCHEMA = {
     },
     budget_changes: {
       type: 'array',
-      description: 'Budget lines whose amount for THIS month should differ from the standing budget, with evidence. Empty if none.',
+      description: 'Lines whose figure should change, with the evidence from line_history: "from_now_on" changes the standing target (the budget learning from what really happens), "this_month" covers a known one-off. Empty if none.',
       items: {
         type: 'object',
         additionalProperties: false,
-        required: ['item_id', 'name', 'current', 'proposed', 'reason'],
+        required: ['item_id', 'name', 'current', 'proposed', 'scope', 'reason'],
         properties: {
           item_id: { type: 'integer' },
           name: { type: 'string' },
           current: { type: 'number' },
           proposed: { type: 'number' },
+          scope: { type: 'string', enum: ['from_now_on', 'this_month'] },
           reason: { type: 'string' },
         },
       },
@@ -217,6 +218,11 @@ export async function gatherPlanInput(sb, monthId) {
   const nextMonth = months[idx + 1] || null;
   const monthIds = [planMonth.id, priorMonth?.id].filter(Boolean);
 
+  const historyMonths = months.slice(Math.max(0, idx - 6), idx); // closed months, oldest first
+  const [{ data: histActuals }, { data: histOverrides }] = await Promise.all([
+    sb.from('month_actuals').select('month_id, item_id, actual_amount').in('month_id', historyMonths.map((m) => m.id).concat([-1])),
+    sb.from('month_budgets').select('month_id, item_id, budget_amount').in('month_id', historyMonths.map((m) => m.id).concat([-1])),
+  ]);
   const [{ data: actuals }, { data: overrides }, { data: adhoc }, { data: mappings }, { data: oneoffs }, { data: paidRows }, { data: otherPays }, { data: priorPlan }] = await Promise.all([
     sb.from('month_actuals').select('month_id, item_id, actual_amount').in('month_id', monthIds),
     sb.from('month_budgets').select('month_id, item_id, budget_amount').in('month_id', monthIds),
@@ -377,6 +383,22 @@ export async function gatherPlanInput(sb, monthId) {
   return {
     today: new Date().toISOString().slice(0, 10),
     household_notes: notesRow?.notes || '(none written yet)',
+    // Each spending line over the closed months (oldest first): what it actually cost against its figure, so targets can
+    // be checked against reality every month. Lines that never had money through them are left out.
+    line_history: (() => {
+      const kindName = (it) => { const n = (catName(it.category_id) || '').toLowerCase(); return n === 'income' ? 'income' : n.startsWith('fixed') ? 'fixed' : (n.includes('saving') || n.includes('debt')) ? 'commit' : 'variable'; };
+      return (items || []).filter((it) => kindName(it) === 'variable' || kindName(it) === 'fixed').map((it) => {
+        const ms = historyMonths.map((m) => {
+          const a = (histActuals || []).find((x) => x.month_id === m.id && x.item_id === it.id);
+          const o = (histOverrides || []).find((x) => x.month_id === m.id && x.item_id === it.id);
+          return { month: m.month_label, figure: money(o ? o.budget_amount : it.budget_amount), actual: a ? money(a.actual_amount) : 0 };
+        });
+        const withSpend = ms.filter((x) => x.actual !== 0);
+        if (!withSpend.length) return null;
+        const avg = money(ms.reduce((s, x) => s + x.actual, 0) / Math.max(1, ms.length));
+        return { item_id: it.id, name: it.name, kind: kindName(it), standing_figure: money(it.budget_amount), months: ms, average: avg, months_of_history: ms.length };
+      }).filter(Boolean);
+    })(),
     emergency_cover: { ...essentials, emergency_fund_saved: efSaved, months_covered: monthsCovered, current_tier_months: tier, current_tier_target: tier ? money(tier * essentials.monthly_essentials) : null, phase },
     // (the Emergency Fund's "target" in goals[] below is overridden with the tier target)
     plan_month: linesFor(planMonth),
@@ -438,7 +460,7 @@ How their budget works:
 - Budget months run payday to payday: Charlie is paid on the 25th and Jarryd on the last working day of the month, so a month's income lands in its first week. Most direct debits also go out in that week.
 - Savings & debt lines show 0 until a plan is confirmed for the month: YOUR debt payments and saving-up allocations become those lines. Do not read a 0 there as "nothing planned by the household".
 - Categories: Income; Fixed (direct debits: the budget figure is the EXPECTED amount, so the questions are "did it go out?" and "has it changed?", never over/under); Variable (day-to-day spend: a budget figure is an optional target, 0 means no target yet, and the real limit is money_model.available_for_day_to_day); Savings & debt (planned transfers: "Goals Funding" is the pot split across the goals, "Credit Card Payments" is money sent to the cards; the cards' own spending is not on this statement). Treat "fixed_lines_to_check" as questions for the household: a missing one may have been cancelled, a changed one may need its expected amount updated. "fixed_due_later" lists direct debits not yet due this month, with the date each usually goes out: they are expected, not missing; plan on them.
-- Variable targets are set only where a few months of history show a line worth controlling; do not propose targets for every line.
+- Keep the budget honest: it is only useful if its figures match reality, so challenge them every month using "line_history". Propose a "from_now_on" change when a target has been wrong for two of the last three months, or its average differs from the target by more than 10% and £20; propose a target for a line with steady spending and none set; drop or lower a target nobody comes near. Leave out an obvious one-off month (say which) when judging, and use "this_month" for a one-off that is known now. Ignore lines under £20 a month. With only one or two months of history, say the figure is provisional. Fixed lines: a changed direct debit is a "from_now_on" change to its expected amount.
 - "Goals Funding" is net: money sent to savings minus money brought back in the month. Bringing money back to pay for a goal (holiday balance, renovation) is not overspending; the goal's saved figure drops instead. The Emergency Fund goal is the un-earmarked part of the savings balance.
 - Paying-off goals have a date and take no grade: they are commitments, scheduled as (total cost − paid) spread over the months left, and they come before any saving-up goal.
 - Saving-up goals carry a priority: Must, Should, Could, Nice to have. In a tight month, Must stays fully funded and lower grades are scaled back.
@@ -454,7 +476,7 @@ What to do:
 1. Review the month just closed: income vs outgoings, biggest variances, anything that looks like a one-off or a data error.
 2. Decide the income to plan on for the month in progress: confirmed credits where present, else budget.
 3. Propose debt payments (at least each minimum) and goal allocations that fit inside the money available (Goals Funding budget plus any genuine surplus), and say why.
-4. Propose budget changes for this month only where the evidence supports them (a known price rise, a recurring overspend, a line that is clearly wrong).
+4. Propose budget changes from line_history and the month so far: standing ("from_now_on") where a figure keeps being wrong, "this_month" for a known one-off.
 5. Compute left_after_plan = expected income - budgeted outgoings (after your proposed changes) - one-offs paid from income - debt payments beyond what is already budgeted - goal allocations beyond the Goals Funding budget.
 
 Style: plain British English, specific pounds (whole pounds are fine), no filler, no praise, no emojis. Short rationales. Put data problems in watch_list, not in the plan numbers.`;

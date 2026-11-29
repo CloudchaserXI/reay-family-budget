@@ -1321,7 +1321,10 @@ function Banking({d,session}){
   const confirmMapping=m=>{const itemId=assign[m.id]!==undefined?assign[m.id]:m.item_id;if(!itemId){setError('Choose a budget line for "'+m.tx.description+'" before confirming.');return;}const goalId=goalFor[m.id]!==undefined?goalFor[m.id]:(m.goal_id||null);decide(m,{itemId,confirmed:true,ignored:false,goalId});};
   const skipMapping=m=>decide(m,{ignored:true,confirmed:false});
   const pendingMappings=mapsToUse.filter(m=>!m.confirmed&&!m.ignored);
-  const confirmedTxns=mapsToUse.filter(m=>m.confirmed&&!m.ignored).map(m=>({...m,tx:txnsToUse.find(t=>t.id===m.transaction_id)})).filter(m=>m.tx);
+  // Confirmed lines are shown one budget month at a time, so a line's total never mixes two months.
+  const[confMonth,setConfMonth]=useState(null);
+  const confMonthId=confMonth??(selectedMonth?.id??(months?.length?months[months.length-1].id:null));
+  const confirmedTxns=mapsToUse.filter(m=>m.confirmed&&!m.ignored&&(demoMode||!confMonthId||m.month_id===confMonthId)).map(m=>({...m,tx:txnsToUse.find(t=>t.id===m.transaction_id)})).filter(m=>m.tx);
   const groupByItem=txns=>txns.reduce((acc,t)=>{const key=t.item_id||'unmapped';if(!acc[key])acc[key]=[];acc[key].push(t);return acc},{});
   const pendingByItem=groupByItem(pendingMappings.map(m=>({...m,tx:txnsToUse.find(t=>t.id===m.transaction_id)})).filter(m=>m.tx));
   const confirmedByItem=groupByItem(confirmedTxns);
@@ -1410,8 +1413,8 @@ function Banking({d,session}){
           ))
         )
       )),
-      confirmedTxns.length>0&&React.createElement('div',{className:'border-t-2 border-slate-200 pt-6'},
-        React.createElement('h3',{className:'text-lg font-bold text-slate-800 mb-4'},'✅ Confirmed ('+confirmedTxns.length+')'),
+      mapsToUse.some(m=>m.confirmed&&!m.ignored)&&React.createElement('div',{className:'border-t-2 border-slate-200 pt-6'},
+        React.createElement('div',{className:'flex flex-wrap items-center justify-between gap-3 mb-4'},React.createElement('h3',{className:'text-lg font-bold text-slate-800'},'✅ Confirmed ('+confirmedTxns.length+')'),!demoMode&&(months||[]).length>0&&React.createElement('select',{value:confMonthId||'',onChange:e=>setConfMonth(parseInt(e.target.value,10)),className:'border border-slate-300 rounded-lg px-3 py-1.5 text-sm bg-white'},...[...months].reverse().map(mo=>React.createElement('option',{key:mo.id,value:mo.id},mo.month_label)))),
         Object.entries(confirmedByItem).map(([itemId,txns])=>React.createElement('div',{key:itemId,className:'mb-4 bg-slate-50 p-3 rounded-lg'},
           React.createElement('div',{className:'flex justify-between mb-2'},React.createElement('p',{className:'font-semibold text-slate-700'},lineName(itemId)),React.createElement('p',{className:'font-semibold text-slate-700'},gbp2(txns.reduce((s,t)=>s+Math.abs(t.tx.amount),0)))),
           React.createElement('div',{className:'space-y-1 text-sm'},
@@ -1487,7 +1490,8 @@ function Plan({d,session}){
   const interestSummary=plan=>{let now=0,after=0;for(const x of debts.filter(d=>d.is_active!==false)){const row=(plan?.debt||[]).find(r=>r.debt_id===x.id);const c=cardInterest(x,row?reducesBalanceBy(x,row.pay):0);now+=c.now;after+=c.after;}return{now,after,saved:now-after};};
   const toggleKeep=i=>{const next=JSON.parse(JSON.stringify(draft));next.budget_changes[i].skip=!next.budget_changes[i].skip;setDraft(next);};
   // A change to a Fixed line is a new expected amount from now on; anything else applies to this month only.
-  const changeIsStanding=c=>{const it=items.find(x=>x.id===c.item_id);return !!it&&categoryKind(categories.find(k=>k.id===it.category_id)?.name)==='fixed';};
+  const changeIsStanding=c=>{if(c.scope==='from_now_on')return true;if(c.scope==='this_month')return false;const it=items.find(x=>x.id===c.item_id);return !!it&&categoryKind(categories.find(k=>k.id===it.category_id)?.name)==='fixed';};
+  const toggleScope=i=>{const next=JSON.parse(JSON.stringify(draft));const c=next.budget_changes[i];c.scope=changeIsStanding(c)?'this_month':'from_now_on';setDraft(next);};
   const saveDebt=async()=>{
     if(!debtForm?.name?.trim())return;setSavingDebt(true);
     const row={name:debtForm.name.trim(),balance:parseFloat(debtForm.balance)||0,apr:debtForm.apr===''?null:parseFloat(debtForm.apr),min_payment:debtForm.min===''?null:parseFloat(debtForm.min),promo_balance:(debtForm.promoBalance===''||debtForm.promoBalance==null?null:parseFloat(debtForm.promoBalance)),promo_apr:(debtForm.promoApr===''||debtForm.promoApr==null?null:parseFloat(debtForm.promoApr)),promo_end:debtForm.promoEnd||null,statement_day:(debtForm.stmtDay===''||debtForm.stmtDay==null?null:parseInt(debtForm.stmtDay,10)),bank_match:(debtForm.bankMatch||'').trim()||null,ob_account_uid:debtForm.feedUid||null,pay_by_day:(debtForm.payBy===''||debtForm.payBy==null?null:parseInt(debtForm.payBy,10)),updated_at:new Date().toISOString()};
@@ -1674,11 +1678,11 @@ function Plan({d,session}){
         React.createElement('p',{className:`text-xs mt-2 ${sumKey(draft.goals,'allocate')>goalsFundingBudget+0.5?'text-amber-600':'text-slate-400'}`},'Total '+gbp(sumKey(draft.goals,'allocate'))+' · Goals Funding budget this month '+gbp(goalsFundingBudget))
       ),React.createElement('span',{className:'text-sm font-semibold text-slate-700'},gbp(sumKey(draft.goals,'allocate')))),
       section('✏️ Budget changes for '+(selectedMonth?.month_label||'this month'),React.createElement('div',null,
-        (draft.budget_changes||[]).length===0?React.createElement('p',{className:'text-sm text-slate-500'},'No changes proposed; the standing budget applies.'):React.createElement('div',null,React.createElement('p',{className:'text-xs text-slate-400 mb-1'},'Fixed lines change from now on (the new expected amount); other lines change for this month only. Nothing is applied until you confirm the plan.'),
+        (draft.budget_changes||[]).length===0?React.createElement('p',{className:'text-sm text-slate-500'},'No changes proposed; the standing budget applies.'):React.createElement('div',null,React.createElement('p',{className:'text-xs text-slate-400 mb-1'},'From now on changes the line\'s standing figure; this month only covers a one-off. Click the tag to switch. Nothing is applied until you confirm the plan.'),
         React.createElement('div',{className:'divide-y divide-slate-100'},...draft.budget_changes.map((c,i)=>{const standing=changeIsStanding(c);const up=(parseFloat(c.proposed)||0)>(parseFloat(c.current)||0);
           return React.createElement('div',{key:i,className:'py-3 flex flex-wrap items-center gap-3 '+(c.skip?'opacity-50':'')},
             React.createElement('div',{className:'flex-1 min-w-[12rem]'},
-              React.createElement('p',{className:'font-medium text-slate-800'},c.name,React.createElement('span',{className:'ml-2 text-[10px] font-semibold uppercase tracking-wide '+(standing?'text-amber-600':'text-slate-400')},standing?'from now on':'this month only')),
+              React.createElement('p',{className:'font-medium text-slate-800'},c.name,React.createElement('button',{onClick:()=>{if(!confirmed)toggleScope(i);},title:confirmed?'':'Click to switch between this month only and from now on',className:'ml-2 text-[10px] font-semibold uppercase tracking-wide '+(standing?'text-amber-600':'text-slate-400')+(confirmed?'':' hover:underline')},standing?'from now on':'this month only')),
               React.createElement('p',{className:'text-xs text-slate-500'},c.skip?'Keeping '+gbp2(c.current)+'. '+c.reason:c.reason)),
             React.createElement('span',{className:'text-sm text-slate-500 tabular-nums whitespace-nowrap'},gbp2(c.current)+' '+(c.skip?'':(up?'↑':'↓'))),
             numInput(c.proposed,v=>setNum('budget_changes',i,'proposed',v),confirmed||c.skip),
