@@ -9,7 +9,7 @@ const PRIORITY = { 1: 'Must', 2: 'Should', 3: 'Could', 4: 'Nice to have' };
 export const PLAN_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['headline', 'last_month', 'income', 'debt', 'goals', 'budget_changes', 'road_ahead', 'watch_list', 'left_after_plan', 'notes'],
+  required: ['headline', 'last_month', 'income', 'debt', 'card_strategy', 'goals', 'budget_changes', 'road_ahead', 'watch_list', 'left_after_plan', 'notes'],
   properties: {
     headline: { type: 'string', description: 'One sentence: the state of the household finances and the single most important move this month.' },
     last_month: {
@@ -90,6 +90,7 @@ export const PLAN_SCHEMA = {
         },
       },
     },
+    card_strategy: { type: 'string', description: 'This month\'s card moves in plain English for someone who does not follow finance, 2 to 5 sentences: which card to pay and when, which card to use for spending, which card never to spend on, and roughly what it saves in interest and why.' },
     road_ahead: {
       type: 'array',
       description: 'The recovery path for the next 4 to 6 budget months, one entry per month from this one: what clears or lands that month and roughly what goes to savings. Keep each line short and specific in pounds.',
@@ -100,7 +101,7 @@ export const PLAN_SCHEMA = {
         properties: { month: { type: 'string', description: 'Budget month label, e.g. "January 2027".' }, what: { type: 'string' } },
       },
     },
-    watch_list: { type: 'array', items: { type: 'string' }, description: 'Short bullets: things to keep an eye on and data that looks wrong. A question for the household only when its answer would change this plan and it is not answered in household_notes or the data; at most two.' },
+    watch_list: { type: 'array', items: { type: 'string' }, description: 'Short bullets: something worth knowing, each with what to do about it in the app (set or change a target, update an expected amount, tag a payment to a goal, retire a line, check a bank line) or "nothing to do". No questions the household would have to look something up to answer.' },
     left_after_plan: { type: 'number', description: 'Pounds expected to be left over after all budgeted outgoings, debt payments and goal allocations. Negative if the plan does not balance.' },
     notes: { type: 'string', description: 'Anything else worth saying, in plain English. Can be empty.' },
   },
@@ -314,6 +315,8 @@ const SYSTEM = `You are the monthly planner for the Reay family budget (a UK hou
 How their budget works:
 - "household_notes" is written by the household itself: where they are, how their income behaves, how they handle a short month, and questions they have already answered. Follow it; where it differs from the general guidance below, it wins. Never ask about anything it already answers, and never suggest something it rules out.
 - Recommendations must be things the household can actually do this month: how much to pay each card and when, how much to move to or from savings, spending targets, and the timing of payments within the month. Recommend card payments above the minimums: the household wants a recommendation, not the floor.
+- Card strategy (explain it in card_strategy): on payday, once the direct debits due before the next payday and this month's committed payments are covered and a small buffer is kept, send as much as possible to the card balances charged at the highest APR, then put day-to-day spending on the lowest-rate card that holds no promo balance. Interest is charged on the daily balance, so cash sitting in the current account while a card charges 24 to 33% costs money: paying the card down first and spending on it again lowers the average balance and the interest, even though the card balance climbs back during the month. Respect the limits: never spend on a card holding a promo balance (UK payments clear the highest-rate part first, so new spending there soaks up payments and the promo balance is left to revert at the end); keep enough cash for the direct debits; a card carrying a balance has no interest-free period on new spending, so this only pays because the spending would happen anyway. Say roughly what it saves.
+- Do not ask questions the household would have to look something up to answer. Everything in watch_list should lead to something they can do in the app, or be plainly "nothing to do". Variable lines move month to month by nature (some are part-fixed: a class, an instalment plan, a cleaner); a Variable line being different from last month is not a watch-list item unless it is far outside its usual range.
 - If the month does not balance once commitments are paid, say plainly how the gap is covered, following household_notes (for example, which card takes the spending; never a card holding a promo balance), and show in road_ahead how it is paid back. A shortfall is not an error to flag; it is part of the plan.
 - Fill road_ahead month by month for the next 4 to 6 months: when each card clears, when each commitment is done, any known income events from household_notes, and how the monthly amount to savings grows. Say where it rests on assumptions (variable pay, card spending staying flat).
 - Income can vary month to month: plan on confirmed credits; where pay has not landed yet, plan on the budgeted figure and say so.

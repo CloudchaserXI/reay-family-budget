@@ -1431,6 +1431,11 @@ function Plan({d,session}){
     catch(err){setError(err.message);}finally{setConfirming(false);}
   };
   const setNum=(path,i,key,val)=>{const next=JSON.parse(JSON.stringify(draft));next[path][i][key]=val===''?'':parseFloat(val);setDraft(next);};
+  // Monthly interest on a card at its current balance, and after a payment (UK allocation: the full-rate part first).
+  const cardInterest=(x,pay=0)=>{const bal=parseFloat(x.balance)||0;const promo=Math.min(bal,parseFloat(x.promo_balance)||0);const apr=parseFloat(x.apr)||0,papr=parseFloat(x.promo_apr)||0;
+    const p=Math.max(0,parseFloat(pay)||0);const full=bal-promo;const full2=Math.max(0,full-p);const promo2=Math.max(0,promo-Math.max(0,p-full));
+    return{now:(full*apr+promo*papr)/1200,after:(full2*apr+promo2*papr)/1200};};
+  const interestSummary=plan=>{let now=0,after=0;for(const x of debts.filter(d=>d.is_active!==false)){const row=(plan?.debt||[]).find(r=>r.debt_id===x.id);const c=cardInterest(x,row?row.pay:0);now+=c.now;after+=c.after;}return{now,after,saved:now-after};};
   const toggleKeep=i=>{const next=JSON.parse(JSON.stringify(draft));next.budget_changes[i].skip=!next.budget_changes[i].skip;setDraft(next);};
   // A change to a Fixed line is a new expected amount from now on; anything else applies to this month only.
   const changeIsStanding=c=>{const it=items.find(x=>x.id===c.item_id);return !!it&&categoryKind(categories.find(k=>k.id===it.category_id)?.name)==='fixed';};
@@ -1593,8 +1598,14 @@ function Plan({d,session}){
       )),
       section('💷 Income to plan on',React.createElement('div',{className:'flex flex-wrap items-center gap-4'},numInput(draft.income?.expected,v=>{const n=JSON.parse(JSON.stringify(draft));n.income.expected=v===''?'':parseFloat(v);setDraft(n);},confirmed),React.createElement('p',{className:'text-sm text-slate-600 flex-1'},draft.income?.note))),
       section('💳 Debt payments',React.createElement('div',null,
+        draft.card_strategy&&React.createElement('div',{className:'mb-3 rounded-lg border border-ember-500/30 bg-ember-500/5 px-3 py-2'},
+          React.createElement('p',{className:'text-xs font-semibold uppercase tracking-wide text-ember-600 mb-1'},'How to use the cards this month'),
+          React.createElement('p',{className:'text-sm text-slate-700'},draft.card_strategy)),
+        (()=>{const is=interestSummary(draft);return is.now>0.5&&React.createElement('p',{className:'text-sm text-slate-700 mb-3'},
+          'Card interest: about ',React.createElement('b',null,gbp(is.now)+' a month'),' at today\'s balances; ',React.createElement('b',null,gbp(is.after)),' on what is left after these payments. ',
+          is.saved>0.5?React.createElement('span',{className:'text-emerald-700 font-semibold'},'That is '+gbp(is.saved)+' a month less, about '+gbp(is.saved*12)+' over a year if the balances stay down.'):null);})(),
         (draft.debt||[]).length===0?React.createElement('p',{className:'text-sm text-slate-500'},'No debts recorded.'):
-        React.createElement('div',{className:'divide-y divide-slate-100'},...draft.debt.map((x,i)=>React.createElement('div',{key:i,className:'py-3 flex flex-wrap items-center gap-3'},React.createElement('div',{className:'flex-1 min-w-[12rem]'},React.createElement('p',{className:'font-medium text-slate-800'},x.name),React.createElement('p',{className:'text-xs text-slate-500'},x.rationale)),numInput(x.pay,v=>setNum('debt',i,'pay',v),confirmed)))),
+        React.createElement('div',{className:'divide-y divide-slate-100'},...draft.debt.map((x,i)=>React.createElement('div',{key:i,className:'py-3 flex flex-wrap items-center gap-3'},React.createElement('div',{className:'flex-1 min-w-[12rem]'},React.createElement('p',{className:'font-medium text-slate-800'},x.name,(()=>{const d0=debts.find(d=>d.id===x.debt_id);if(!d0)return null;const c=cardInterest(d0,x.pay);return React.createElement('span',{className:'ml-2 text-xs font-normal text-slate-400'},'interest '+gbp(c.now)+' → '+gbp(c.after)+' a month');})()),React.createElement('p',{className:'text-xs text-slate-500'},x.rationale)),numInput(x.pay,v=>setNum('debt',i,'pay',v),confirmed)))),
         React.createElement('p',{className:'text-xs text-slate-400 mt-2'},'Total '+gbp(sumKey(draft.debt,'pay'))+(ccBudget?' · Credit Card Payments budget this month '+gbp(ccBudget):''))
       ),React.createElement('span',{className:'text-sm font-semibold text-slate-700'},gbp(sumKey(draft.debt,'pay')))),
       section('🎯 Goal allocations',React.createElement('div',null,
@@ -1717,7 +1728,7 @@ function App(){
       {id:4,name:'Home Improvement',emoji:'🏠',current_amount:2000,target_amount:8000,priority:3,sort_order:4,target_date:'2027-12-31'},
     ];
     const demoAdhoc=[];
-    return{categories:demoCategories,items:demoItems,months:demoMonths,actuals:demoActuals,monthBudgets:demoMonthBudgets,goals:demoGoals,adhocList:demoAdhoc,obTransactions:[],obMappings:[],debts:[{id:1,name:'Credit card',balance:2400,apr:22.9,min_payment:60,is_active:true,promo_balance:1400,promo_apr:0,promo_end:'2027-03-29',statement_day:1,pay_by_day:22}],plans:[{id:1,month_id:2,status:'draft',plan:{headline:'Demo plan: two suggested changes to check the layout.',last_month:{summary:'Demo.',highlights:[]},income:{expected:5000,note:''},debt:[{debt_id:1,name:'Credit card',pay:400,rationale:'Clears the promo in time.'}],goals:[],budget_changes:[{item_id:3,name:'Bills',current:350,proposed:362,reason:'£362 went out last month.'},{item_id:4,name:'Food',current:600,proposed:550,reason:'Spent £567 last month.'}],road_ahead:[{month:'May 2026',what:'Card promo cleared; savings to £300 a month.'}],watch_list:[],left_after_plan:120,notes:''}}],oneoffs:[],savings:[{id:1,as_of:'2026-04-01',balance:16200}]};
+    return{categories:demoCategories,items:demoItems,months:demoMonths,actuals:demoActuals,monthBudgets:demoMonthBudgets,goals:demoGoals,adhocList:demoAdhoc,obTransactions:[],obMappings:[],debts:[{id:1,name:'Credit card',balance:2400,apr:22.9,min_payment:60,is_active:true,promo_balance:1400,promo_apr:0,promo_end:'2027-03-29',statement_day:1,pay_by_day:22}],plans:[{id:1,month_id:2,status:'draft',plan:{headline:'Demo plan: two suggested changes to check the layout.',last_month:{summary:'Demo.',highlights:[]},income:{expected:5000,note:''},debt:[{debt_id:1,name:'Credit card',pay:400,rationale:'Clears the promo in time.'}],card_strategy:'Pay the card on payday, then use it for the weekly shop so the balance is lower for most of the month.',goals:[],budget_changes:[{item_id:3,name:'Bills',current:350,proposed:362,reason:'£362 went out last month.'},{item_id:4,name:'Food',current:600,proposed:550,reason:'Spent £567 last month.'}],road_ahead:[{month:'May 2026',what:'Card promo cleared; savings to £300 a month.'}],watch_list:[],left_after_plan:120,notes:''}}],oneoffs:[],savings:[{id:1,as_of:'2026-04-01',balance:16200}]};
   };
 
   const refresh=useCallback(async()=>{
