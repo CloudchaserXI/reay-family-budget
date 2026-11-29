@@ -338,11 +338,19 @@ What to do:
 
 Style: plain British English, specific pounds (whole pounds are fine), no filler, no praise, no emojis. Short rationales. Put data problems in watch_list, not in the plan numbers.`;
 
-export async function generatePlan(sb, monthId) {
-  if (!process.env.ANTHROPIC_API_KEY) throw new Error('ANTHROPIC_API_KEY not configured');
-  const input = await gatherPlanInput(sb, monthId);
+// Prices per million tokens (Claude Opus 5.5, checked 29 Nov 2026): standard $4 in / $20 out; fast mode $8 / $40.
+const PRICES = { standard: { in: 4, out: 20 }, fast: { in: 8, out: 40 } };
+function costOf(usage) {
+  const pr = PRICES[usage?.speed === 'fast' ? 'fast' : 'standard'];
+  const inTok = (usage?.input_tokens || 0) + (usage?.cache_creation_input_tokens || 0) * 1.25 + (usage?.cache_read_input_tokens || 0) * 0.1;
+  return Math.round(((inTok * pr.in + (usage?.output_tokens || 0) * pr.out) / 1e6) * 10000) / 10000;
+}
 
-  const response = await fetch('https://api.anthropic.com/v1/messages', {
+// Calls Claude for a structured answer. Tries the preferred settings first (fast mode for the plan); if fast mode is
+// refused (its own rate limit, or not available), retries once at standard speed with the fallback settings, which are
+// chosen to finish inside Vercel's 300-second limit. Logs tokens, speed, time and dollar cost for every call.
+async function askClaude(label, body, fallback) {
+  const send = (b) => fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -350,11 +358,41 @@ export async function generatePlan(sb, monthId) {
       'anthropic-version': '2023-06-01',
       'anthropic-beta': 'server-side-fallback-2026-07-01',
     },
-    body: JSON.stringify({
+    body: JSON.stringify(b),
+  });
+  const t0 = Date.now();
+  let used = body;
+  let response = await send(body);
+  if (!response.ok && fallback && (response.status === 429 || response.status === 400 || response.status === 529)) {
+    const why = await response.text();
+    if (response.status !== 400 || /speed|fast/i.test(why)) {
+      console.warn(label + ': fast mode refused (' + response.status + '), retrying at standard speed');
+      used = { ...body, ...fallback, speed: undefined };
+      response = await send(used);
+    } else {
+      throw new Error(`Anthropic API error ${response.status}: ${why}`);
+    }
+  }
+  if (!response.ok) throw new Error(`Anthropic API error ${response.status}: ${await response.text()}`);
+  const data = await response.json();
+  const run = { label, model: data.model, effort: used.output_config?.effort, speed: data.usage?.speed || 'standard', seconds: Math.round((Date.now() - t0) / 100) / 10, input_tokens: data.usage?.input_tokens, output_tokens: data.usage?.output_tokens, cost_usd: costOf(data.usage), stop_reason: data.stop_reason };
+  console.log('Claude usage ' + JSON.stringify(run));
+  return { data, run };
+}
+
+export async function generatePlan(sb, monthId) {
+  if (!process.env.ANTHROPIC_API_KEY) throw new Error('ANTHROPIC_API_KEY not configured');
+  const input = await gatherPlanInput(sb, monthId);
+
+  // High effort for a real decision (four cards, a promo deadline, January commitments); fast mode so it finishes in
+  // about two minutes, well inside Vercel's 300 s. If fast mode is refused, standard speed at medium effort instead.
+  // Thinking counts towards max_tokens: 16k cut off the first real month at high effort.
+  const { data, run } = await askClaude('plan', {
       model: 'claude-opus-5-5',
-      max_tokens: 32000, // thinking counts towards this; 16k was cut off on the first real month
+      max_tokens: 64000,
+      speed: 'fast',
       system: SYSTEM,
-      output_config: { effort: 'medium', format: { type: 'json_schema', schema: PLAN_SCHEMA } }, // high took ~165s and hit the cap; Vercel stops at 300s
+      output_config: { effort: 'high', format: { type: 'json_schema', schema: PLAN_SCHEMA } },
       fallbacks: 'default',
       messages: [
         {
@@ -362,10 +400,7 @@ export async function generatePlan(sb, monthId) {
           content: `Plan the budget month "${input.plan_month.label}" (${input.plan_month.start_date} to ${input.plan_month.end_date || 'ongoing'}). Today is ${input.today}.\n\nData:\n${JSON.stringify(input, null, 1)}`,
         },
       ],
-    }),
-  });
-  if (!response.ok) throw new Error(`Anthropic API error ${response.status}: ${await response.text()}`);
-  const data = await response.json();
+    }, { max_tokens: 32000, output_config: { effort: 'medium', format: { type: 'json_schema', schema: PLAN_SCHEMA } } });
   if (data.stop_reason === 'refusal') throw new Error(`Claude declined (${data.stop_details?.category || 'unknown'})`);
   if (data.stop_reason === 'max_tokens') throw new Error('The plan ran out of room before it finished. Press Generate again; if it repeats, tell Claude Code.');
   const text = (data.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('').trim();
@@ -375,13 +410,13 @@ export async function generatePlan(sb, monthId) {
   const { data: saved, error } = await sb
     .from('month_plans')
     .upsert(
-      { month_id: Number(monthId), status: 'draft', model: data.model || 'claude-opus-5-5', input, plan, generated_at: now, confirmed_at: null, updated_at: now },
+      { month_id: Number(monthId), status: 'draft', model: data.model || 'claude-opus-5-5', input: { ...input, _run: run }, plan, generated_at: now, confirmed_at: null, updated_at: now },
       { onConflict: 'month_id' }
     )
     .select('id, month_id, status, plan, generated_at, model')
     .single();
   if (error) throw error;
-  return { ...saved, usage: data.usage };
+  return { ...saved, usage: data.usage, run };
 }
 
 // Mid-month check-in: a short read on how the month in progress is going.
@@ -415,25 +450,16 @@ export async function generateCheckin(sb, monthId) {
   const { data: planRow } = await sb.from('month_plans').select('status, plan').eq('month_id', monthId).maybeSingle();
   const payload = { today: input.today, month: input.plan_month, goals: input.goals, debts: input.debts, plan: planRow?.status === 'confirmed' ? planRow.plan : null };
 
-  const response = await fetch('https://api.anthropic.com/v1/messages', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-api-key': process.env.ANTHROPIC_API_KEY,
-      'anthropic-version': '2023-06-01',
-      'anthropic-beta': 'server-side-fallback-2026-07-01',
-    },
-    body: JSON.stringify({
+  // Standard speed, medium effort: a short read. 8k max_tokens risked the same cut-off as the plan (thinking counts).
+  const { data } = await askClaude('checkin', {
       model: 'claude-opus-5-5',
-      max_tokens: 8000,
+      max_tokens: 16000,
       system: CHECKIN_SYSTEM,
       output_config: { effort: 'medium', format: { type: 'json_schema', schema: CHECKIN_SCHEMA } },
       fallbacks: 'default',
       messages: [{ role: 'user', content: 'How are we doing in "' + input.plan_month.label + '"? Day ' + input.plan_month.days_elapsed + ' of ' + (input.plan_month.days_total || '?') + '.\n\nData:\n' + JSON.stringify(payload, null, 1) }],
-    }),
   });
-  if (!response.ok) throw new Error('Anthropic API error ' + response.status + ': ' + (await response.text()));
-  const data = await response.json();
+  if (data.stop_reason === 'max_tokens') throw new Error('The check-in ran out of room before it finished. Try again; if it repeats, tell Claude Code.');
   if (data.stop_reason === 'refusal') throw new Error('Claude declined (' + (data.stop_details?.category || 'unknown') + ')');
   const text = (data.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('').trim();
   const checkin = JSON.parse(text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, ''));
