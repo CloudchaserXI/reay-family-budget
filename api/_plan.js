@@ -257,7 +257,8 @@ export async function gatherPlanInput(sb, monthId) {
     debts: (debts || []).map((d) => {
       const balance = money(d.balance);
       const promo = Math.min(balance, money(d.promo_balance));
-      const monthsLeft = d.promo_end ? Math.max(0, Math.floor((new Date(d.promo_end + 'T00:00:00Z') - Date.now()) / (30.4375 * 86400000))) : null;
+      // whole calendar months to the end date: one payment per month before it ends
+      const monthsLeft = d.promo_end ? (() => { const e = new Date(d.promo_end + 'T00:00:00Z'), n = new Date(); return Math.max(0, (e.getUTCFullYear() - n.getUTCFullYear()) * 12 + e.getUTCMonth() - n.getUTCMonth() - (e.getUTCDate() < n.getUTCDate() ? 1 : 0)); })() : null;
       return {
         debt_id: d.id, name: d.name, balance, apr_percent: d.apr === null ? null : Number(d.apr), min_payment: d.min_payment === null ? null : money(d.min_payment),
         full_rate_balance: money(balance - promo),

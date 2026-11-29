@@ -157,6 +157,7 @@ function fixedDueDate(month,lastPaidIso){
   return toISO(new Date(y,mo,Math.min(day,dim)));
 }
 const addDaysISO=(iso,n)=>{const x=new Date(iso+'T00:00:00');x.setDate(x.getDate()+n);return toISO(x);};
+const longDate=iso=>{try{return new Date(iso+'T00:00:00').toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'})}catch(_){return iso}};
 const shortDate=iso=>new Date(iso+'T00:00:00').toLocaleDateString('en-GB',{day:'numeric',month:'short'});
 // A budget month's bounds (payday to the day before the next payday) and where today falls in it.
 function monthBounds(month){
@@ -220,6 +221,18 @@ function essentialsPerMonth(d,currentMonth){
 function coverTier(monthsCovered){return monthsCovered<3?3:monthsCovered<6?6:12;}
 
 // ── Primitives ────────────────────────────────────────────────────────────────
+// Catches a render error in one tab so the rest of the app keeps working.
+class TabBoundary extends React.Component{
+  constructor(p){super(p);this.state={err:null};}
+  static getDerivedStateFromError(err){return{err};}
+  componentDidCatch(err){console.error('Tab error:',err);}
+  componentDidUpdate(prev){if(prev.page!==this.props.page&&this.state.err)this.setState({err:null});}
+  render(){if(!this.state.err)return this.props.children;
+    return React.createElement('div',{className:'border border-red-200 bg-red-50 text-red-700 rounded-xl p-4 text-sm'},
+      React.createElement('p',{className:'font-semibold'},'This tab hit an error and could not be shown.'),
+      React.createElement('p',{className:'mt-1 font-mono text-xs break-all'},String(this.state.err&&this.state.err.message||this.state.err)),
+      React.createElement('button',{onClick:()=>this.setState({err:null}),className:'mt-3 text-xs font-semibold underline'},'Try again'));}
+}
 function Spinner({sm}){
   return React.createElement('div',{className:`rounded-full border-4 border-navy-800 border-t-transparent spin ${sm?'w-5 h-5':'w-10 h-10'}`});
 }
@@ -398,7 +411,7 @@ function Dashboard({d,go}){
       React.createElement(KpiCard,{label:'Income expected',value:gbp(mm.incomePlan),sub:items.filter(i=>incomeCats.find(c=>c.id===i.category_id)&&parseFloat(i.budget_amount)>0).map(i=>i.name).join(' + ')+(adhocTotal>0?` + ${gbp(adhocTotal)} extra`:''),icon:'💵',color:'green'}),
       React.createElement(KpiCard,{label:'Fixed expected',value:gbp(mm.fixedExpected),sub:mm.fixedActual?gbp(mm.fixedActual)+' paid so far':'direct debits and standing orders',icon:'🏠',color:'blue'}),
       React.createElement(KpiCard,{label:'Savings & debt',value:mm.planned?gbp(mm.commitPlan):'—',sub:mm.planned?'set by this month\'s plan':'set when the plan is confirmed',icon:'🏦',color:'purple'}),
-      React.createElement(KpiCard,{label:'Available day-to-day',value:gbp(mm.available),sub:gbp(mm.variableActual)+' spent · '+gbp(mm.left)+' left',icon:mm.left>=0?'✅':'⚠️',color:mm.left>=0?'green':'red'})
+      React.createElement(KpiCard,{label:'Available day-to-day',value:gbp(mm.available),sub:gbp(mm.variableActual)+' spent · '+(mm.left>=0?gbp(mm.left)+' left':gbp(Math.abs(mm.left))+' over'),icon:mm.left>=0?'✅':'⚠️',color:mm.left>=0?'green':'red'})
     ),
     React.createElement('div',{className:'grid grid-cols-1 lg:grid-cols-2 gap-6'},
       React.createElement(Card,null,
@@ -655,7 +668,7 @@ function Budget({d,session}){
           ),
           React.createElement('span',{className:'text-right font-semibold text-slate-600'},gbp(catBudget)),
           React.createElement('span',{className:'text-right font-semibold '+(ck==='variable'&&targeted.length&&catLeft<0?'text-red-600':'text-slate-800')},mid?gbp(catActual):''),
-          React.createElement('span',{className:'text-right hidden sm:block text-xs '+(catLeft==null?'text-slate-300':(ck==='income'&&catLeft<0?'text-slate-400':(catLeft>=0?'text-emerald-600':'text-red-600')))},catLeft==null?'':(ck==='variable'?gbp(catLeft)+' left':(ck==='income'?(catLeft<0?gbp(Math.abs(catLeft))+' to come':'+'+gbp(catLeft)):gbp(Math.abs(catLeft))+(catLeft>=0?' to go':' over')))),
+          React.createElement('span',{className:'text-right hidden sm:block text-xs '+(catLeft==null?'text-slate-300':(ck==='income'&&catLeft<0?'text-slate-400':(catLeft>=0?'text-emerald-600':'text-red-600')))},catLeft==null?'':(ck==='variable'?(catLeft>=0?gbp(catLeft)+' left':gbp(Math.abs(catLeft))+' over'):(ck==='income'?(catLeft<0?gbp(Math.abs(catLeft))+' to come':'+'+gbp(catLeft)):gbp(Math.abs(catLeft))+(catLeft>=0?' to go':' over')))),
           React.createElement('span',{className:'text-slate-400 text-xs text-right'},isOpen?'▲':'▼')
         ),
         isOpen&&React.createElement('div',{className:'divide-y divide-slate-50'},
@@ -701,7 +714,7 @@ function Budget({d,session}){
                     )),
                 mid&&!isEditA&&React.createElement('div',{className:'text-right text-xs hidden sm:block'},
                   ik==='fixed'?statusChip(st):
-                  ik==='variable'?(leftVal==null?React.createElement('span',{className:'text-slate-300'},''):React.createElement('span',{className:leftVal>=0?'text-emerald-600':'text-red-600'},gbp(leftVal)+' left')):
+                  ik==='variable'?(leftVal==null?React.createElement('span',{className:'text-slate-300'},''):React.createElement('span',{className:leftVal>=0?'text-emerald-600':'text-red-600'},leftVal>=0?gbp(leftVal)+' left':gbp(Math.abs(leftVal))+' over')):
                   ik==='commit'?(actual!=null&&budget>0?React.createElement('span',{className:actual>=budget-0.5?'text-emerald-600':'text-slate-400'},actual>=budget-0.5?'done':gbp(budget-actual)+' to go'):null):null
                 ),
                 React.createElement('div',{className:'text-right'},editMode&&!item.is_locked&&React.createElement('button',{onClick:()=>retireItem(item),className:'text-slate-300 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-opacity text-xs',title:'Retire this line'},'retire'))
@@ -1452,9 +1465,10 @@ function Plan({d,session}){
   const section=(title,children,extra)=>React.createElement('div',{className:'bg-white border border-slate-200 rounded-lg p-5'},React.createElement('div',{className:'flex items-baseline justify-between mb-3'},React.createElement('h3',{className:'text-lg font-bold text-slate-800'},title),extra||null),children);
   const activeDebts=debts.filter(x=>x.is_active!==false);
   const ordinal=n=>n+(['th','st','nd','rd'][(n%100>10&&n%100<14)?0:(n%10<4?n%10:0)]);
-  const monthsLeft=d=>Math.max(0,Math.floor((new Date(d+'T00:00:00')-new Date())/(30.4375*86400000)));
+  // Whole calendar months from today to the date (29 Nov to 29 Mar = 4 payments: Dec, Jan, Feb, Mar).
+  const monthsLeft=d=>{const e=new Date(d+'T00:00:00'),n=new Date();return Math.max(0,(e.getFullYear()-n.getFullYear())*12+e.getMonth()-n.getMonth()-(e.getDate()<n.getDate()?1:0));};
   const debtDetail=x=>{const bits=[];const pb=parseFloat(x.promo_balance)||0;
-    if(pb>0){const left=x.promo_end?monthsLeft(x.promo_end):null;bits.push(gbp(pb)+' at '+(x.promo_apr===null||x.promo_apr===undefined?'a promo rate':parseFloat(x.promo_apr).toFixed(1)+'%')+(x.promo_end?' until '+fmtDate(x.promo_end)+(left!==null?' · '+left+' months left, '+gbp(pb/Math.max(left,1))+' a month clears it':''):'')+'; '+gbp(Math.max(0,(parseFloat(x.balance)||0)-pb))+' at the full rate');}
+    if(pb>0){const left=x.promo_end?monthsLeft(x.promo_end):null;bits.push(gbp(pb)+' at '+(x.promo_apr===null||x.promo_apr===undefined?'a promo rate':parseFloat(x.promo_apr).toFixed(1)+'%')+(x.promo_end?' until '+longDate(x.promo_end)+(left!==null?' · '+left+' months left, '+gbp(pb/Math.max(left,1))+' a month clears it':''):'')+'; '+gbp(Math.max(0,(parseFloat(x.balance)||0)-pb))+' at the full rate');}
     if(x.statement_day||x.pay_by_day)bits.push([x.statement_day?'statement on the '+ordinal(x.statement_day):null,x.pay_by_day?'pay by the '+ordinal(x.pay_by_day):null].filter(Boolean).join(', '));
     return bits.length?React.createElement('p',{className:'text-xs text-slate-400 font-normal'},bits.join(' · ')):null;};
   return React.createElement('div',{className:'fade-in space-y-6'},
@@ -1653,7 +1667,7 @@ function App(){
       {id:4,name:'Home Improvement',emoji:'🏠',current_amount:2000,target_amount:8000,priority:3,sort_order:4,target_date:'2027-12-31'},
     ];
     const demoAdhoc=[];
-    return{categories:demoCategories,items:demoItems,months:demoMonths,actuals:demoActuals,monthBudgets:demoMonthBudgets,goals:demoGoals,adhocList:demoAdhoc,obTransactions:[],obMappings:[],debts:[{id:1,name:'Credit card',balance:2400,apr:22.9,min_payment:60,is_active:true}],plans:[],oneoffs:[],savings:[{id:1,as_of:'2026-04-01',balance:16200}]};
+    return{categories:demoCategories,items:demoItems,months:demoMonths,actuals:demoActuals,monthBudgets:demoMonthBudgets,goals:demoGoals,adhocList:demoAdhoc,obTransactions:[],obMappings:[],debts:[{id:1,name:'Credit card',balance:2400,apr:22.9,min_payment:60,is_active:true,promo_balance:1400,promo_apr:0,promo_end:'2027-03-29',statement_day:1,pay_by_day:22}],plans:[],oneoffs:[],savings:[{id:1,as_of:'2026-04-01',balance:16200}]};
   };
 
   const refresh=useCallback(async()=>{
@@ -1703,14 +1717,14 @@ function App(){
 
   return React.createElement('div',{className:'min-h-screen flex flex-col'},
     React.createElement(Nav,{page,setPage,session}),
-    React.createElement('main',{className:'flex-1 max-w-6xl w-full mx-auto px-4 py-6'},
+    React.createElement('main',{className:'flex-1 max-w-6xl w-full mx-auto px-4 py-6'},React.createElement(TabBoundary,{page},
       page==='dashboard'&&React.createElement(Dashboard,{d:shared,go:setPage}),
       page==='budget'&&React.createElement(Budget,{d:shared,session}),
       page==='history'&&React.createElement(History,{d:shared}),
       page==='banking'&&React.createElement(Banking,{d:shared,session}),
       page==='plan'&&React.createElement(Plan,{d:shared,session}),
       page==='privacy'&&React.createElement(Privacy,{onBack:()=>setPage('dashboard')})
-    ),
+    )),
     React.createElement('footer',{className:'text-center text-xs text-slate-400 py-3 border-t border-slate-200 bg-white flex items-center justify-center gap-3'},
       React.createElement('span',null,'\uD83C\uDFE1 Reay Family Budget \u00b7 Built with React + Supabase'),
       React.createElement('span',{className:'text-slate-200'},'|'),
