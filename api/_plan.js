@@ -9,7 +9,7 @@ const PRIORITY = { 1: 'Must', 2: 'Should', 3: 'Could', 4: 'Nice to have' };
 export const PLAN_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['headline', 'last_month', 'income', 'debt', 'card_strategy', 'goals', 'budget_changes', 'road_ahead', 'watch_list', 'left_after_plan', 'notes'],
+  required: ['headline', 'last_month', 'income', 'debt', 'card_strategy', 'goals', 'budget_changes', 'road_ahead', 'watch_list', 'spending_money', 'spending_money_basis', 'expected_on_cards', 'expected_on_cards_note', 'left_after_plan', 'notes'],
   properties: {
     headline: { type: 'string', description: 'One sentence: the state of the household finances and the single most important move this month.' },
     last_month: {
@@ -102,7 +102,11 @@ export const PLAN_SCHEMA = {
       },
     },
     watch_list: { type: 'array', items: { type: 'string' }, description: 'Short bullets: something worth knowing, each with what to do about it in the app (set or change a target, update an expected amount, tag a payment to a goal, retire a line, check a bank line) or "nothing to do". No questions the household would have to look something up to answer.' },
-    left_after_plan: { type: 'number', description: 'Pounds expected to be left over after all budgeted outgoings, debt payments and goal allocations. Negative if the plan does not balance.' },
+    spending_money: { type: 'number', description: 'Cash to keep in the current account for day-to-day spending for the rest of this budget month, after every recommended move. Never 0.' },
+    spending_money_basis: { type: 'string', description: 'One sentence: how spending_money was set (household guide, recent months, targets) and what it covers.' },
+    expected_on_cards: { type: 'number', description: 'Day-to-day and one-off spending this month that cash will not cover once the plan\'s moves are made, so it will go on the cards. 0 if cash covers everything.' },
+    expected_on_cards_note: { type: 'string', description: 'One sentence: which card should take it (never a promo card), what it costs in interest roughly, and when it gets paid back.' },
+    left_after_plan: { type: 'number', description: 'Cash not given a job after every move, the one-offs and spending_money. 0 when the month is tight (the gap is then in expected_on_cards); never negative.' },
     notes: { type: 'string', description: 'Anything else worth saying, in plain English. Can be empty.' },
   },
 };
@@ -124,6 +128,28 @@ export function estimateMinimum(d) {
   else if (/barclay|amazon/.test(n)) { amt = Math.max(5, interest + bal * 0.01); basis = 'Barclaycard rule: interest + 1% of the balance, at least £5'; }
   else { amt = Math.max(5, interest + bal * 0.01); basis = 'general UK rule: interest + 1% of the balance, at least £5'; }
   return { amount: money(Math.min(bal, amt)), basis: basis + ' (estimate; the statement figure wins)' };
+}
+
+// Budget months run payday to payday. Payday is the 25th, or the Friday before when the 25th is a weekend.
+function paydayIso(y, m) { // m: 0-11, the calendar month the payday falls in
+  const d = new Date(Date.UTC(y, m, 25));
+  const wd = d.getUTCDay();
+  if (wd === 6) d.setUTCDate(24); else if (wd === 0) d.setUTCDate(23);
+  return d.toISOString().slice(0, 10);
+}
+// The budget months from the plan month up to and including the one a date falls in. A budget month labelled
+// "February 2027" starts on the January 2027 payday, so a bill due on 30 Jan 2027 is paid from February's money.
+function budgetMonthsUntil(planMonthDate, dueIso) {
+  const out = [];
+  if (!planMonthDate || !dueIso) return out;
+  let y = Number(planMonthDate.slice(0, 4)), m = Number(planMonthDate.slice(5, 7)) - 1;
+  for (let guard = 0; guard < 36; guard++) {
+    const start = m === 0 ? paydayIso(y - 1, 11) : paydayIso(y, m - 1);
+    if (start > dueIso) break;
+    out.push(new Date(Date.UTC(y, m, 1)).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' }));
+    m += 1; if (m > 11) { m = 0; y += 1; }
+  }
+  return out;
 }
 
 function dayBefore(iso) {
@@ -310,7 +336,9 @@ export async function gatherPlanInput(sb, monthId) {
     prior_month: linesFor(priorMonth),
     goals: (goals || [])
       .filter((g) => g.is_active !== false)
-      .map((g) => ({ goal_id: g.id, name: g.name, kind: g.goal_type === 'spend' ? 'paying off' : 'saving up', priority: PRIORITY[g.priority] || 'Should', target: /emergency/i.test(g.name) && tier ? money(tier * essentials.monthly_essentials) : money(g.target_amount), [g.goal_type === 'spend' ? 'paid_so_far' : 'saved_so_far']: money(g.current_amount), target_date: g.target_date })),
+      .map((g) => ({ goal_id: g.id, name: g.name, kind: g.goal_type === 'spend' ? 'paying off' : 'saving up', priority: PRIORITY[g.priority] || 'Should', target: /emergency/i.test(g.name) && tier ? money(tier * essentials.monthly_essentials) : money(g.target_amount), [g.goal_type === 'spend' ? 'paid_so_far' : 'saved_so_far']: money(g.current_amount), target_date: g.target_date,
+        // For a paying-off goal: the budget months (paydays) that can still fund it, and the even split across them.
+        ...(g.goal_type === 'spend' && g.target_date ? (() => { const ms = budgetMonthsUntil(planMonth.month_date, g.target_date); const gap = Math.max(0, money(g.target_amount) - money(g.current_amount)); return { budget_months_that_can_fund_it: ms, even_split_per_month: ms.length ? money(gap / ms.length) : gap }; })() : {}) })),
     debts: (debts || []).map((d) => {
       // Card payments already made in the plan month: from the current account (Credit Card Payments lines whose
       // description contains bank_match) and from other accounts (typed in the Plan tab).
@@ -352,6 +380,7 @@ How their budget works:
 - Recommendations must be things the household can actually do this month: how much to pay each card and when, how much to move to or from savings, spending targets, and the timing of payments within the month. Recommend card payments above the minimums: the household wants a recommendation, not the floor.
 - Card strategy (explain it in card_strategy): on payday, once the direct debits due before the next payday and this month's committed payments are covered and a small buffer is kept, send as much as possible to the card balances charged at the highest APR, then put day-to-day spending on the lowest-rate card that holds no promo balance. Interest is charged on the daily balance, so cash sitting in the current account while a card charges 24 to 33% costs money: paying the card down first and spending on it again lowers the average balance and the interest, even though the card balance climbs back during the month. Respect the limits: never spend on a card holding a promo balance (UK payments clear the highest-rate part first, so new spending there soaks up payments and the promo balance is left to revert at the end); keep enough cash for the direct debits; a card carrying a balance has no interest-free period on new spending, so this only pays because the spending would happen anyway. Say roughly what it saves.
 - The household reads this plan in the app and cannot reply to you: there is no conversation, so never ask them anything. Do not ask questions the household would have to look something up to answer. Everything in watch_list should lead to something they can do in the app, or be plainly "nothing to do". Variable lines move month to month by nature (some are part-fixed: a class, an instalment plan, a cleaner); a Variable line being different from last month is not a watch-list item unless it is far outside its usual range.
+- Balance, not debt at all costs. Work on every front at once: commitments paid on time, cards coming down, a little saved when possible, and enough cash left to live on. Always keep "spending_money" in the current account for the rest of the month: use the household's guide in household_notes if there is one, otherwise recent months' day-to-day spending (leaving out one-offs and exceptional months), and adjust it when a target or the data says otherwise. Do not plan for a month's spending to go on the cards. Some interest is an acceptable price for a workable month: say roughly what it costs. If cash will not stretch to everything, the gap is "expected_on_cards" (say which card takes it, never a promo card), and road_ahead should show it shrinking month by month as commitments finish and the cards come down. left_after_plan is the cash left with no job; it is never negative.
 - If the month does not balance once commitments are paid, say plainly how the gap is covered, following household_notes (for example, which card takes the spending; never a card holding a promo balance), and show in road_ahead how it is paid back. A shortfall is not an error to flag; it is part of the plan.
 - Fill road_ahead month by month for the next 4 to 6 months: when each card clears, when each commitment is done, any known income events from household_notes, and how the monthly amount to savings grows. Say where it rests on assumptions (variable pay, card spending staying flat).
 - Income can vary month to month: plan on confirmed credits; where pay has not landed yet, plan on the budgeted figure and say so.
@@ -369,7 +398,7 @@ How their budget works:
 - Debts have a balance, an APR and a minimum payment. "full_rate_balance" is the part charged at the APR. "promo" is a balance transfer or 0% deal: its balance, rate, end date, months left and the monthly amount that clears it in time. Order of attack: (1) every minimum; (2) each promo's monthly_to_clear_in_time, treated as a commitment like a paying-off goal and never cut, because the whole promo balance reverts to the full APR on the end date; (3) spare money to the highest-APR full_rate_balance first. UK card payments above the minimum go to the highest-rate part of a card first, so paying extra into a card that holds both clears its full-rate part before touching the promo. Never suggest spending on a card that holds a promo balance: new purchases there are charged at the full APR. Paying down high-APR debt beats funding Could / Nice to have goals; Must goals (emergency fund) still get something. Where statement_day and pay_by_day are given, say in the rationale when the payment should land (before pay_by_day). In the watch list, flag any promo that ends within 3 months.
 - One-offs are known irregular costs for the month (car service, holiday balance, a birthday). One paid from "this month income" comes off the money available before any allocation. One linked to a goal is paid from that goal's savings: it does not hit this month's income, but it shows the goal is being spent and may need topping up.
 - Two kinds of goal. "saving up": money stays in the single savings account (the Emergency Fund is simply its un-earmarked part); an allocation is a transfer to savings and sits inside the Goals Funding line. "paying off": a cost settled in instalments before its date (flights, accommodation, a builder); an allocation is a payment that leaves the account this month, on top of Goals Funding, and it reduces what is available for day-to-day. Keep the two apart in your arithmetic.
-- Goal urgency: the gap to fund is target minus saved (or total cost minus paid); spread it over the months left to the target date. A goal due within two months that still has a gap is urgent whatever its grade. A goal already past its date with a gap needs a decision, not silent funding.
+- Goal urgency: the gap to fund is target minus saved (or total cost minus paid); spread it over the budget months that can still fund it ("budget_months_that_can_fund_it": a budget month starts on the payday before it, so a bill due on 30 January is paid from the February budget month, whose payday is 25 January). Use "even_split_per_month" unless there is a reason to front-load, and say the reason. A goal due within two months that still has a gap is urgent whatever its grade. A goal already past its date with a gap needs a decision, not silent funding.
 - "savings" is the real savings account balance as last entered, with what the goals claim between them. Unallocated money is either a cash buffer (they want one) or spare to put against a goal or the card; if the goals claim more than the balance, say so in the watch list rather than planning on it.
 - "actual" is null where nothing has been recorded yet. Early in a month that is normal. If the prior month has no actuals at all, say the review is not possible yet rather than inventing one.
 
