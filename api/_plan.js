@@ -257,7 +257,7 @@ export async function gatherPlanInput(sb, monthId) {
     const stillIn = income.map((l) => ({ line: l.name, expected: money(Math.max(0, (l.budget || 0) - (l.actual || 0))) })).filter((x) => x.expected > 0);
     const out = { direct_debits_paid: got('fixed'), card_payments_and_savings_moved: got('commit'), day_to_day_spent: got('variable') };
     const fixedStill = [...dueLater.map((x) => ({ line: x.line, amount: x.expected, due: x.due })), ...fixedReview.filter((x) => x.status === 'missing').map((x) => ({ line: x.line, amount: x.expected, due: x.usually_due || 'overdue' }))];
-    const oneoffsStill = oneOffRows.filter((o) => !o.paid && !o.goal_id).map((o) => ({ description: o.description, amount: money(o.amount) }));
+    const oneoffsStill = oneOffRows.filter((o) => !o.paid && oneoffFromIncome(o)).map((o) => ({ description: o.description, amount: money(o.amount) }));
     return {
       bank_data_up_to: dataUpTo || null,
       // The real current-account balance from the bank feed, when connected (cards are under debts).
@@ -277,6 +277,8 @@ export async function gatherPlanInput(sb, monthId) {
     const rule = learnPayRule(dates);
     return rule ? { line: it.name, rule } : null;
   }).filter(Boolean);
+  // One-offs come out of this month's income unless they spend a saving-up goal's savings (paying-off goal payments are income).
+  const oneoffFromIncome = (o) => { if (!o.goal_id) return true; const g = (goals || []).find((x) => x.id === o.goal_id); return !g || g.goal_type === 'spend'; };
   const catName = (id) => (categories || []).find((c) => c.id === id)?.name || 'Other';
   const linesFor = (m) => {
     if (!m) return null;
@@ -317,7 +319,7 @@ export async function gatherPlanInput(sb, monthId) {
       if (l.budget > 0 && Math.abs(l.actual - l.budget) / l.budget > 0.05) return { line: l.name, expected: l.budget, paid: l.actual, status: 'changed' };
       return null;
     }).filter(Boolean);
-    const available = money(sumK('income', (l) => l.budget) + adhocRows.reduce((s, a) => s + (parseFloat(a.amount) || 0), 0) - sumK('fixed', (l) => l.budget) - sumK('commit', (l) => l.budget) - oneOffRows.filter((o) => !o.goal_id).reduce((s, o) => s + (parseFloat(o.amount) || 0), 0));
+    const available = money(sumK('income', (l) => l.budget) + adhocRows.reduce((s, a) => s + (parseFloat(a.amount) || 0), 0) - sumK('fixed', (l) => l.budget) - sumK('commit', (l) => l.budget) - oneOffRows.filter((o) => oneoffFromIncome(o)).reduce((s, o) => s + (parseFloat(o.amount) || 0), 0));
     return {
       label: m.month_label,
       money_model: { fixed_expected: sumK('fixed', (l) => l.budget), fixed_paid: sumK('fixed', (l) => l.actual), savings_and_debt_planned: sumK('commit', (l) => l.budget), savings_and_debt_moved: sumK('commit', (l) => l.actual), available_for_day_to_day: available, day_to_day_spent: sumK('variable', (l) => l.actual), left: money(available - sumK('variable', (l) => l.actual)) },
@@ -327,7 +329,7 @@ export async function gatherPlanInput(sb, monthId) {
       end_date: endIso,
       days_total: endIso ? days(startIso, endIso) : null,
       days_elapsed: today >= startIso ? Math.min(days(startIso, today), endIso ? days(startIso, endIso) : 9999) : 0,
-      one_offs: oneOffRows.map((o) => ({ id: o.id, description: o.description, amount: money(o.amount), paid_from: o.goal_id ? 'goal:' + o.goal_id : 'this month income', paid: o.paid })),
+      one_offs: oneOffRows.map((o) => ({ id: o.id, description: o.description, amount: money(o.amount), paid_from: oneoffFromIncome(o) ? 'this month income' + (o.goal_id ? ' (payment towards goal ' + o.goal_id + ')' : '') : 'savings of goal ' + o.goal_id, paid: o.paid })),
       income_budget: sum(income, 'budget'),
       income_actual: sum(income, 'actual') + money(adhocRows.reduce((s, a) => s + (parseFloat(a.amount) || 0), 0)),
       outgoings_budget: sum(out, 'budget'),
@@ -442,7 +444,7 @@ How their budget works:
 - Saving-up goals carry a priority: Must, Should, Could, Nice to have. In a tight month, Must stays fully funded and lower grades are scaled back.
 - The emergency fund target is derived, not chosen: "emergency_cover" gives a month of essentials, how many months are covered, the current tier (3, then 6, then 12 months) and the resulting phase. Follow the phase: stabilise (high-rate debt and under 3 months: split spare money between the card and the cushion), cushion (under 3 months, no high-rate debt: the fund first), build (3 to 6 months: lower pressure, Should goals alongside), balanced (6+ months: Could and Nice-to-have goals get a look). Say which phase the household is in and what moves it to the next one.
 - Debts have a balance, an APR and a minimum payment. "full_rate_balance" is the part charged at the APR. "promo" is a balance transfer or 0% deal: its balance, rate, end date, months left and the monthly amount that clears it in time. Order of attack: (1) every minimum; (2) each promo's monthly_to_clear_in_time, treated as a commitment like a paying-off goal and never cut, because the whole promo balance reverts to the full APR on the end date; (3) spare money to the highest-APR full_rate_balance first. UK card payments above the minimum go to the highest-rate part of a card first, so paying extra into a card that holds both clears its full-rate part before touching the promo. Never suggest spending on a card that holds a promo balance: new purchases there are charged at the full APR. Paying down high-APR debt beats funding Could / Nice to have goals; Must goals (emergency fund) still get something. Where statement_day and pay_by_day are given, say in the rationale when the payment should land (before pay_by_day). In the watch list, flag any promo that ends within 3 months.
-- One-offs are known irregular costs for the month (car service, holiday balance, a birthday). One paid from "this month income" comes off the money available before any allocation. One linked to a goal is paid from that goal's savings: it does not hit this month's income, but it shows the goal is being spent and may need topping up.
+- One-offs are known irregular costs for the month (car service, holiday balance, a birthday). One paid from "this month income" comes off the money available before any allocation. A payment towards a paying-off goal is also paid from this month's income (its paid_from says so). Only a one-off that spends a saving-up goal's savings does not hit this month's income; it shows that goal being spent and it may need topping up.
 - Two kinds of goal. "saving up": money stays in the single savings account (the Emergency Fund is simply its un-earmarked part); an allocation is a transfer to savings and sits inside the Goals Funding line. "paying off": a cost settled in instalments before its date (flights, accommodation, a builder); an allocation is a payment that leaves the account this month, on top of Goals Funding, and it reduces what is available for day-to-day. Keep the two apart in your arithmetic.
 - Goal urgency: the gap to fund is target minus saved (or total cost minus paid); spread it over the budget months that can still fund it ("budget_months_that_can_fund_it": each month that has at least one pay run landing before the due date, with the pay runs that do; "pay_runs" says when each salary lands, learned from the bank. In a final month where only one pay run lands before the bill, only that pay can fund it). Use "even_split_per_month" unless there is a reason to front-load, and say the reason. A goal due within two months that still has a gap is urgent whatever its grade. A goal already past its date with a gap needs a decision, not silent funding.
 - "savings" is the real savings account balance as last entered, with what the goals claim between them. Unallocated money is either a cash buffer (they want one) or spare to put against a goal or the card; if the goals claim more than the balance, say so in the watch list rather than planning on it.
