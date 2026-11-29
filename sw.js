@@ -1,4 +1,4 @@
-const CACHE_NAME = 'reay-budget-v56';
+const CACHE_NAME = 'reay-budget-v57';
 
 // Assets to cache on install — the full app shell
 const PRECACHE = [
@@ -31,13 +31,33 @@ self.addEventListener('activate', event => {
   );
 });
 
-// --- Fetch: cache-first for app shell, network-first for Supabase API ---
+// --- Fetch: the page is network-first; icons and CDN libraries are cache-first; APIs are never cached ---
 self.addEventListener('fetch', event => {
   const url = new URL(event.request.url);
 
   // Let Supabase API calls go straight to network — never cache live data
   if (url.hostname.includes('supabase.co')) {
     return; // default browser fetch
+  }
+
+  // Our own API and anything that is not a plain GET: always the network, never cached
+  if (event.request.method !== 'GET' || (url.origin === self.location.origin && url.pathname.startsWith('/api/'))) {
+    return;
+  }
+
+  // The page itself: network first, so a normal reload always shows the newest version.
+  // The cached copy is only the fallback when offline.
+  if (url.origin === self.location.origin && (event.request.mode === 'navigate' || url.pathname === '/' || url.pathname === '/index.html')) {
+    event.respondWith(
+      fetch(event.request).then(response => {
+        if (response && response.status === 200 && response.type === 'basic') {
+          const copy = response.clone();
+          caches.open(CACHE_NAME).then(cache => cache.put('/index.html', copy));
+        }
+        return response;
+      }).catch(() => caches.match('/index.html'))
+    );
+    return;
   }
 
   // CDN resources (React, Recharts, Tailwind) — cache after first load
@@ -58,7 +78,7 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // App shell (HTML, icons, local assets) — cache-first
+  // Icons and other local assets — cache-first
   event.respondWith(
     caches.match(event.request).then(cached => {
       if (cached) return cached;

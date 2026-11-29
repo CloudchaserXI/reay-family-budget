@@ -1,7 +1,7 @@
 # Reay Family Budget — Context for Debit Order / Utility Management
 
 > Read live by the Home project in Claude Desktop from `D:\Vaab Coding\Budget Tool\DESKTOP_CONTEXT.md`. Updated by Claude Code alongside code changes.
-> Source of truth for the app itself: the `Budget Tool` repo, worked on in Claude Code (the desktop app's Code tab). Last refreshed: 29 Nov 2026 (late).
+> Source of truth for the app itself: the `Budget Tool` repo, worked on in Claude Code (the desktop app's Code tab). Last refreshed: 29 Nov 2026 (morning).
 > The budget lines below were read straight from the live database on 28 Nov 2026. They differ a lot from the April 2026 seed and contain some entries that look wrong (flagged at the end). Treat them as "what the app currently holds", not as an agreed plan.
 
 ---
@@ -60,6 +60,7 @@ Goals as of 28 Nov 2026: **Emergency Fund** (saving up, Must, £2,000 saved = th
 ## What's built vs. pending in the app
 
 - **The app has five tabs:** Dashboard (where the month stands today, then the plan charts), Budget (the plan line by line against what the bank shows; an Edit plan button for the rare housekeeping such as a price change), Banking (import and review), Plan (debts, one-offs, the AI plan, and the goals), History. Dark mode and a Top Gun-flavoured look arrived 28 Nov 2026.
+- **Dashboard (rebuilt 29 Nov):** one picture of the month: what is left to spend, where the income goes (bills, cards & savings, one-offs & goals, day-to-day) and how far along each is, then what needs doing, the plan in brief, cards, goals and day-to-day spending. The Budget tab shows the same picture and a "Suggested budget" list: lines whose figure is out of date against what was actually spent, to accept at the monthly sit-down.
 - **Built and live:** login (Jarryd and Charlie only), dashboard, Budget tab showing plan vs actual per line with the bank transactions behind each figure, add/rename/retire lines and change this month or the standing amount, history, goals with priority grades, month rollover, ad-hoc income, AI savings-allocation suggestions, installable as a phone app.
 - **Built 28 Nov 2026, first real use pending:** **Lloyds statement import.** Jarryd exports a CSV from Lloyds online banking and drops it into the Banking tab. Each line is matched to a budget line by Claude; clear matches are applied to the month's actual spend automatically, uncertain ones wait for a Confirm/Skip. Re-importing an overlapping export is safe (known lines are skipped). **The app remembers every Confirm and Skip as a rule**, so a payee only ever needs deciding once; from the second month the regular direct debits match themselves. This is how actuals are filled from now on. First real import done 28 Nov 2026: 286 lines for 23 Oct to 27 Nov.
 - **Parked:** live open banking via **Enable Banking**. Two earlier providers failed on access; this one is coded but never activated. It can be revisited once the statement import has proven the matching flow.
