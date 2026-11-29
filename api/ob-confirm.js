@@ -4,7 +4,10 @@ import { learnRule, normaliseDescription } from './_categorise.js';
 // Confirms, re-assigns or ignores the mapping of one bank transaction to a
 // budget line, keeps month_actuals in step, and learns a rule from the decision.
 // Kept to as few database round trips as possible: this runs once per click.
-// POST { mappingId, itemId?, confirmed?, ignored?, learn? }  (Authorization: Bearer <supabase access token>)
+// POST { mappingId, itemId?, oneoffId?, goalId?, confirmed?, ignored?, learn? }  (Authorization: Bearer <supabase access token>)
+// oneoffId files the line against a planned one-off instead of a budget line: it is then not counted in any line's
+// actual (the one-off already reserves the money), the one-off is ticked paid once its bank lines cover it, and a goal
+// linked to the one-off moves by the line's amount.
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
@@ -16,6 +19,7 @@ export default async function handler(req, res) {
     const mappingId = body.mappingId ?? body.mapping_id;
     const itemId = body.itemId !== undefined ? body.itemId : body.item_id;
     const goalId = body.goalId !== undefined ? body.goalId : undefined;
+    const oneoffId = body.oneoffId !== undefined ? body.oneoffId : undefined;
     const { confirmed, ignored } = body;
     if (!mappingId) return res.status(400).json({ error: 'mappingId required' });
 
@@ -35,8 +39,19 @@ export default async function handler(req, res) {
       ignored: ignored !== undefined ? !!ignored : !!mapping.ignored,
       item_id: itemId !== undefined ? itemId : mapping.item_id,
       goal_id: goalId !== undefined ? goalId : mapping.goal_id,
+      oneoff_id: oneoffId !== undefined ? oneoffId : mapping.oneoff_id,
       updated_at: new Date().toISOString(),
     };
+    // A line sent back to review or skipped no longer pays for anything; a line filed to a budget line likewise.
+    if (!next.confirmed || next.ignored || (itemId !== undefined && itemId && oneoffId === undefined)) next.oneoff_id = null;
+    if (next.oneoff_id) {
+      const { data: oneoff } = await sb.from('month_oneoffs').select('id, goal_id').eq('id', next.oneoff_id).maybeSingle();
+      if (!oneoff) return res.status(400).json({ error: 'That one-off no longer exists' });
+      next.item_id = null; // the one-off, not a budget line, carries this money
+      next.goal_id = oneoff.goal_id || null;
+    } else if (mapping.oneoff_id && goalId === undefined) {
+      next.goal_id = null; // the goal came from the one-off
+    }
 
     // Which of the lines involved are Income (their month budget follows actuals)?
     const lineIds = [mapping.item_id, next.item_id].filter(Boolean);
@@ -68,7 +83,8 @@ export default async function handler(req, res) {
     }
 
     // Spent from a goal: a confirmed debit reduces that goal's saved figure once; undo or re-tag gives it back.
-    const shouldApply = nowCounted && next.goal_id && (parseFloat(tx.amount) || 0) < 0;
+    const paysOneoff = next.confirmed && !next.ignored && !!next.oneoff_id;
+    const shouldApply = (nowCounted || paysOneoff) && next.goal_id && (parseFloat(tx.amount) || 0) < 0;
     // Paying-off goals advance with a payment (+); saving-up goals shrink when spent from (−).
     const signFor = (g) => (g?.goal_type === 'spend' ? 1 : -1);
     if (mapping.goal_applied && (!shouldApply || mapping.goal_id !== next.goal_id)) {
@@ -83,6 +99,9 @@ export default async function handler(req, res) {
       await sb.from('ob_transaction_mappings').update({ goal_applied: true }).eq('id', mappingId);
     }
 
+    // One-offs this line was or is now paying for: tick or untick them from their bank lines.
+    for (const id of new Set([mapping.oneoff_id, next.oneoff_id].filter(Boolean))) await settleOneoff(sb, id);
+
     // Learn from the decision so the same payee never needs review again.
     // (Undoing a confirmation removes the rule instead.)
     // A payee whose money in is always reviewed keeps its rule as it is: deciding one credit (savings or a sale)
@@ -92,7 +111,8 @@ export default async function handler(req, res) {
       const { data: r } = await sb.from('ob_descriptor_rules').select('review_credits').eq('pattern', normaliseDescription(tx.description)).maybeSingle();
       keepRule = !!r?.review_credits;
     }
-    if (body.learn !== false && tx.description && !keepRule) {
+    // Paying for a one-off is a one-time decision: it teaches no rule and removes none.
+    if (body.learn !== false && tx.description && !keepRule && !next.oneoff_id && !mapping.oneoff_id) {
       if (nowCounted) await learnRule(sb, { description: tx.description, itemId: next.item_id, action: 'map', source: 'confirm' });
       else if (next.ignored) await learnRule(sb, { description: tx.description, action: 'ignore', source: 'skip' });
       else if (wasCounted) await sb.from('ob_descriptor_rules').delete().eq('pattern', normaliseDescription(tx.description));
@@ -103,4 +123,23 @@ export default async function handler(req, res) {
     console.error('Confirm error:', err.message);
     res.status(500).json({ error: err.message });
   }
+}
+
+// A one-off with bank lines filed against it is paid once they cover its amount, and unpaid again if they are undone.
+// Its goal (if any) moves with the bank lines, so anything the manual "paid" tick applied to the goal is taken back.
+async function settleOneoff(sb, id) {
+  const [{ data: o }, { data: rows }] = await Promise.all([
+    sb.from('month_oneoffs').select('id, amount, goal_id, paid, goal_applied').eq('id', id).maybeSingle(),
+    sb.from('ob_transaction_mappings').select('ob_transactions(amount)').eq('oneoff_id', id).eq('confirmed', true).eq('ignored', false),
+  ]);
+  if (!o) return;
+  const linked = (rows || []).reduce((s, r) => s + Math.abs(parseFloat(r.ob_transactions?.amount) || 0), 0);
+  const amount = parseFloat(o.amount) || 0;
+  const patch = { paid: linked > 0 && linked >= amount - 0.5 };
+  if (linked > 0 && o.goal_applied && o.goal_id) {
+    const { data: g } = await sb.from('budget_goals').select('current_amount, goal_type').eq('id', o.goal_id).maybeSingle();
+    if (g) await sb.from('budget_goals').update({ current_amount: Math.max(0, (parseFloat(g.current_amount) || 0) - (g.goal_type === 'spend' ? 1 : -1) * amount) }).eq('id', o.goal_id);
+    patch.goal_applied = false;
+  }
+  await sb.from('month_oneoffs').update(patch).eq('id', id);
 }

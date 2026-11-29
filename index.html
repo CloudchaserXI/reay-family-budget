@@ -182,6 +182,15 @@ function monthBounds(month){
   const dayNow=today<start?0:Math.min(dayTotal||9999,days(start,today));
   return{start,end,today,dayTotal,dayNow,ended:today>end};
 }
+// Bank lines filed against a one-off (Banking review: "pays for a one-off"), by one-off id. Such a line has no
+// budget line, so it is never also counted as day-to-day spending.
+function oneoffLinkedLines(d){const{obMappings=[],obTransactions=[]}=d;const by={};if(!obMappings.some(m=>m.oneoff_id))return by;const tx=new Map(obTransactions.map(t=>[t.id,t]));
+  for(const m of obMappings){if(!m.oneoff_id||!m.confirmed||m.ignored)continue;const t=tx.get(m.transaction_id);if(!t)continue;(by[m.oneoff_id]=by[m.oneoff_id]||[]).push({m,tx:t,amount:Math.abs(parseFloat(t.amount)||0)});}
+  return by;}
+function oneoffLinkedTotals(d){const by=oneoffLinkedLines(d);const out={};for(const k in by)out[k]=by[k].reduce((s,x)=>s+x.amount,0);return out;}
+// What a one-off costs: its bank lines once it is paid, and at least its planned amount until then.
+const oneoffCost=(o,linked)=>{const l=linked[o.id]||0,a=parseFloat(o.amount)||0;return l>0?(o.paid?l:Math.max(a,l)):a;};
+const oneoffPaidSoFar=(o,linked)=>{const l=linked[o.id]||0;return l>0?l:(o.paid?parseFloat(o.amount)||0:0);};
 // The month's money model: income − fixed expected − savings & debt planned = available for day-to-day.
 function computeMonth(d,month){
   const{categories,items,actuals,monthBudgets,adhocList=[],oneoffs=[],obMappings=[],obTransactions=[]}=d;
@@ -196,8 +205,9 @@ function computeMonth(d,month){
   // paying-off goal (the trip, the builder) are paid from income even though they are linked to the goal.
   const fromIncome=o=>{if(!o.goal_id)return true;const g=(d.goals||[]).find(x=>x.id===o.goal_id);return !g||(g.goal_type||'save')==='spend';};
   const monthOneoffs=oneoffs.filter(o=>o.month_id===month.id&&fromIncome(o));
-  const oneoffsIncome=monthOneoffs.reduce((s,o)=>s+(parseFloat(o.amount)||0),0);
-  const oneoffsPaid=monthOneoffs.filter(o=>o.paid).reduce((s,o)=>s+(parseFloat(o.amount)||0),0);
+  const linked=oneoffLinkedTotals(d);
+  const oneoffsIncome=monthOneoffs.reduce((s,o)=>s+oneoffCost(o,linked),0);
+  const oneoffsPaid=monthOneoffs.reduce((s,o)=>s+oneoffPaidSoFar(o,linked),0);
   const sum=(k,f)=>items.filter(i=>kind(i)===k).reduce((s,i)=>s+(f(i)||0),0);
   const m={kind,plan,act,adhoc,oneoffsIncome,oneoffsPaid,oneoffsUnpaid:monthOneoffs.filter(o=>!o.paid).length,
     incomeLines:items.filter(i=>kind(i)==='income').map(i=>({name:i.name,plan:plan(i),actual:act(i)||0})),
@@ -1241,9 +1251,9 @@ function Banking({d,session}){
   const[obStatus,setObStatus]=useState(null);const[connecting,setConnecting]=useState(false);const[error,setError]=useState('');const[demoMode,setDemoMode]=useState(false);const[institutions,setInstitutions]=useState([]);const[selectedBank,setSelectedBank]=useState('');const[showConnect,setShowConnect]=useState(false);
   const[importing,setImporting]=useState(false);const[importResult,setImportResult]=useState(null);const[importError,setImportError]=useState('');const[ignoreBefore,setIgnoreBefore]=useState('');const[assign,setAssign]=useState({});const[busyId,setBusyId]=useState(null);
   const demoMappings=[
-    {id:1,transaction_id:101,item_id:items.find(i=>i.name==='Food')?.id,confidence:0.95,confirmed:false,ignored:false},
-    {id:2,transaction_id:102,item_id:items.find(i=>i.name==='Petrol')?.id,confidence:0.88,confirmed:false,ignored:false},
-    {id:3,transaction_id:103,item_id:null,confidence:0.42,confirmed:false,ignored:false},
+    {id:1,month_id:2,transaction_id:101,item_id:items.find(i=>i.name==='Food')?.id,confidence:0.95,confirmed:false,ignored:false},
+    {id:2,month_id:2,transaction_id:102,item_id:items.find(i=>i.name==='Petrol')?.id,confidence:0.88,confirmed:false,ignored:false},
+    {id:3,month_id:2,transaction_id:103,item_id:null,confidence:0.42,confirmed:false,ignored:false},
   ];
   const demoTxns=[
     {id:101,transaction_date:'2026-04-27',description:'Tesco',amount:-67.43,currency:'GBP'},
@@ -1306,7 +1316,7 @@ function Banking({d,session}){
   const postDecision=async(m,body)=>{
     const res=await fetch('/api/ob-confirm',{method:'POST',headers:{Authorization:'Bearer '+session.access_token,'Content-Type':'application/json'},body:JSON.stringify({mappingId:m.id,...body})});
     const data=await res.json();if(!res.ok)throw new Error(data.error||'Update failed');
-    if(patchMappings)patchMappings(prev=>prev.map(x=>x.id===m.id?{...x,confirmed:body.confirmed!==undefined?body.confirmed:x.confirmed,ignored:body.ignored!==undefined?body.ignored:x.ignored,item_id:body.itemId!==undefined?body.itemId:x.item_id,goal_id:body.goalId!==undefined?body.goalId:x.goal_id}:x));
+    if(patchMappings)patchMappings(prev=>prev.map(x=>x.id===m.id?{...x,confirmed:body.confirmed!==undefined?body.confirmed:x.confirmed,ignored:body.ignored!==undefined?body.ignored:x.ignored,item_id:body.oneoffId?null:(body.itemId!==undefined?body.itemId:x.item_id),oneoff_id:(body.confirmed===false||body.ignored)?null:(body.oneoffId!==undefined?body.oneoffId:x.oneoff_id),goal_id:body.goalId!==undefined?body.goalId:x.goal_id}:x));
   };
   const decide=async(m,body)=>{
     setBusyId(m.id);setError('');
@@ -1344,21 +1354,25 @@ function Banking({d,session}){
   const goalSelect=m=>React.createElement('select',{value:goalFor[m.id]!==undefined?(goalFor[m.id]||''):(m.goal_id||''),onChange:e=>setGoalFor({...goalFor,[m.id]:e.target.value?parseInt(e.target.value,10):null}),title:'Part of a goal? A payment towards a paying-off goal advances it; spending from a saving-up goal reduces what is saved.',className:'border border-slate-300 rounded-lg px-2 py-1.5 text-xs text-slate-500 bg-white'},
     React.createElement('option',{value:''},'not from a goal'),
     ...(d.goals||[]).filter(g=>g.is_active!==false).map(g=>React.createElement('option',{key:g.id,value:g.id},((g.goal_type||'save')==='spend'?'towards ':'from ')+(g.emoji?g.emoji+' ':'')+g.name)));
-  const confirmMapping=m=>{const itemId=assign[m.id]!==undefined?assign[m.id]:m.item_id;if(!itemId){setError('Choose a budget line for "'+m.tx.description+'" before confirming.');return;}const goalId=goalFor[m.id]!==undefined?goalFor[m.id]:(m.goal_id||null);decide(m,{itemId,confirmed:true,ignored:false,goalId});};
+  const pickedFor=m=>assign[m.id]!==undefined?assign[m.id]:(m.oneoff_id?'o:'+m.oneoff_id:m.item_id);
+  const isOneoffPick=v=>typeof v==='string'&&v.startsWith('o:');
+  const confirmMapping=m=>{const picked=pickedFor(m);if(isOneoffPick(picked)){decide(m,{oneoffId:parseInt(picked.slice(2),10),confirmed:true,ignored:false,learn:false});return;}const itemId=picked;if(!itemId){setError('Choose a budget line for "'+m.tx.description+'" before confirming.');return;}const goalId=goalFor[m.id]!==undefined?goalFor[m.id]:(m.goal_id||null);decide(m,{itemId,oneoffId:null,confirmed:true,ignored:false,goalId});};
   const skipMapping=m=>decide(m,{ignored:true,confirmed:false});
   const pendingMappings=mapsToUse.filter(m=>!m.confirmed&&!m.ignored);
   // Confirmed lines are shown one budget month at a time, so a line's total never mixes two months.
   const[confMonth,setConfMonth]=useState(null);
   const confMonthId=confMonth??(selectedMonth?.id??(months?.length?months[months.length-1].id:null));
   const confirmedTxns=mapsToUse.filter(m=>m.confirmed&&!m.ignored&&(demoMode||!confMonthId||m.month_id===confMonthId)).map(m=>({...m,tx:txnsToUse.find(t=>t.id===m.transaction_id)})).filter(m=>m.tx);
-  const groupByItem=txns=>txns.reduce((acc,t)=>{const key=t.item_id||'unmapped';if(!acc[key])acc[key]=[];acc[key].push(t);return acc},{});
+  const groupByItem=txns=>txns.reduce((acc,t)=>{const key=t.item_id||(t.oneoff_id?'oneoffs':'unmapped');if(!acc[key])acc[key]=[];acc[key].push(t);return acc},{});
   const pendingByItem=groupByItem(pendingMappings.map(m=>({...m,tx:txnsToUse.find(t=>t.id===m.transaction_id)})).filter(m=>m.tx));
   const confirmedByItem=groupByItem(confirmedTxns);
   const hasData=demoMode||obStatus?.connected||txnsToUse.length>0;
   const fmtDate=s=>{try{return new Date(s+(s.length===10?'T00:00:00':'')).toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'})}catch(_){return s}};
-  const lineSelect=m=>React.createElement('select',{value:assign[m.id]!==undefined?(assign[m.id]||''):(m.item_id||''),onChange:e=>{if(e.target.value==='__new__'){openNewLine(m);return;}setAssign({...assign,[m.id]:e.target.value?parseInt(e.target.value,10):null});},className:'border border-slate-300 rounded-lg px-2 py-1.5 text-xs text-slate-700 w-full bg-white'},
+  const oneoffsFor=m=>(d.oneoffs||[]).filter(o=>o.month_id===m.month_id&&(!o.paid||o.id===m.oneoff_id));
+  const lineSelect=m=>React.createElement('select',{value:(pickedFor(m)||''),onChange:e=>{const v=e.target.value;if(v==='__new__'){openNewLine(m);return;}setAssign({...assign,[m.id]:v?(v.startsWith('o:')?v:parseInt(v,10)):null});},className:'border border-slate-300 rounded-lg px-2 py-1.5 text-xs text-slate-700 w-full bg-white'},
     React.createElement('option',{value:''},'Choose budget line…'),
     React.createElement('option',{value:'__new__'},'+ New budget line…'),
+    m.tx&&m.tx.amount<0&&oneoffsFor(m).length>0&&React.createElement('optgroup',{label:'Pays for a one-off this month'},...oneoffsFor(m).map(o=>React.createElement('option',{key:'o'+o.id,value:'o:'+o.id},o.description+' · '+gbp(o.amount)))),
     ...categories.map(c=>React.createElement('optgroup',{key:c.id,label:c.name},...items.filter(i=>i.category_id===c.id&&i.is_active!==false).map(i=>React.createElement('option',{key:i.id,value:i.id},i.name))))
   );
   return React.createElement('div',{className:'fade-in space-y-6'},
@@ -1425,7 +1439,7 @@ function Banking({d,session}){
             ),
             React.createElement('div',{className:'grid grid-cols-1 sm:grid-cols-[1fr_auto_auto_auto] gap-2 items-center'},
               lineSelect(m),
-              m.tx.amount<0?goalSelect(m):React.createElement('span'),
+              m.tx.amount<0?(isOneoffPick(pickedFor(m))?React.createElement('span',{className:'text-xs text-slate-400'},'counted once, as the one-off'):goalSelect(m)):React.createElement('span'),
               React.createElement('button',{onClick:()=>confirmMapping(m),disabled:busyId===m.id,className:'bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-emerald-700 border border-emerald-200 px-4 py-1.5 rounded-lg text-xs font-medium transition-colors'},busyId===m.id?'Saving…':'✓ Confirm'),
               React.createElement('button',{onClick:()=>skipMapping(m),disabled:busyId===m.id,className:'bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-600 border border-slate-300 px-4 py-1.5 rounded-lg text-xs font-medium transition-colors'},'Skip')
             ),
@@ -1442,10 +1456,10 @@ function Banking({d,session}){
       mapsToUse.some(m=>m.confirmed&&!m.ignored)&&React.createElement('div',{className:'border-t-2 border-slate-200 pt-6'},
         React.createElement('div',{className:'flex flex-wrap items-center justify-between gap-3 mb-4'},React.createElement('h3',{className:'text-lg font-bold text-slate-800'},'✅ Confirmed ('+confirmedTxns.length+')'),!demoMode&&(months||[]).length>0&&React.createElement('select',{value:confMonthId||'',onChange:e=>setConfMonth(parseInt(e.target.value,10)),className:'border border-slate-300 rounded-lg px-3 py-1.5 text-sm bg-white'},...[...months].reverse().map(mo=>React.createElement('option',{key:mo.id,value:mo.id},mo.month_label)))),
         Object.entries(confirmedByItem).map(([itemId,txns])=>React.createElement('div',{key:itemId,className:'mb-4 bg-slate-50 p-3 rounded-lg'},
-          React.createElement('div',{className:'flex justify-between mb-2'},React.createElement('p',{className:'font-semibold text-slate-700'},lineName(itemId)),React.createElement('p',{className:'font-semibold text-slate-700'},gbp2(txns.reduce((s,t)=>s+Math.abs(t.tx.amount),0)))),
+          React.createElement('div',{className:'flex justify-between mb-2'},React.createElement('p',{className:'font-semibold text-slate-700'},itemId==='oneoffs'?'One-offs (not counted as day-to-day)':lineName(itemId)),React.createElement('p',{className:'font-semibold text-slate-700'},gbp2(txns.reduce((s,t)=>s+Math.abs(t.tx.amount),0)))),
           React.createElement('div',{className:'space-y-1 text-sm'},
             ...txns.map(t=>React.createElement('div',{key:t.id,className:'flex justify-between items-center text-slate-600 gap-3'},
-              React.createElement('span',{className:'truncate'},fmtDate(t.tx.transaction_date)+' · '+t.tx.description),
+              React.createElement('span',{className:'truncate'},fmtDate(t.tx.transaction_date)+' · '+t.tx.description+(t.oneoff_id?' → '+((d.oneoffs||[]).find(o=>o.id===t.oneoff_id)?.description||'one-off'):'')),
               React.createElement('span',{className:'flex items-center gap-3 shrink-0'},React.createElement('span',{className:'font-medium'},gbp2(t.tx.amount)),React.createElement('button',{onClick:()=>decide(t,{confirmed:false}),disabled:busyId===t.id,className:'text-xs text-slate-400 hover:text-red-600'},'undo'))
             ))
           )
@@ -1527,10 +1541,12 @@ function Plan({d,session}){
     await refresh();setSavingOneoff(false);setOneoffForm(null);
   };
   // Paying a one-off that is linked to a goal spends that goal's savings, once; un-ticking gives it back.
+  const oneoffLines=oneoffLinkedLines(d);
   const togglePaid=async o=>{
     const paid=!o.paid;
     await sb.from('month_oneoffs').update({paid}).eq('id',o.id);
-    if(o.goal_id){
+    // With bank lines filed against it, the goal has already moved with those lines: the tick only says "done".
+    if(o.goal_id&&!(oneoffLines[o.id]||[]).length){
       const g=goals.find(x=>x.id===o.goal_id);const amt=parseFloat(o.amount)||0;
       // Paying-off goal: a payment advances it. Saving-up goal: spending from it reduces it.
       const sign=(g&&(g.goal_type||'save')==='spend')?1:-1;
@@ -1539,7 +1555,7 @@ function Plan({d,session}){
     }
     await refresh();
   };
-  const removeOneoff=async id=>{await sb.from('month_oneoffs').delete().eq('id',id);await refresh();};
+  const removeOneoff=async id=>{if((oneoffLines[id]||[]).length){alert('This one-off has bank payments filed against it. Undo those in Banking first (Confirmed → One-offs → undo), then remove it.');return;}await sb.from('month_oneoffs').delete().eq('id',id);await refresh();};
   const checkIn=async()=>{
     if(!selectedMonth)return;if(isDemo){setError('The check-in needs a real sign-in.');return;}
     setChecking(true);setError('');
@@ -1655,8 +1671,9 @@ function Plan({d,session}){
       monthOneoffs.length===0&&!oneoffForm&&React.createElement('p',{className:'text-sm text-slate-500 mb-3'},'Nothing irregular expected. Add known costs that are not part of the standing budget: a car service, a holiday balance, a birthday. Link one to a goal when it is paid from that goal\'s savings.'),
       monthOneoffs.length>0&&React.createElement('div',{className:'divide-y divide-slate-100 mb-3'},...monthOneoffs.map(o=>{const g=o.goal_id?goals.find(x=>x.id===o.goal_id):null;return React.createElement('div',{key:o.id,className:'py-2 flex items-center gap-3'},
         React.createElement('input',{type:'checkbox',checked:!!o.paid,onChange:()=>togglePaid(o),title:'Paid',className:'h-4 w-4'}),
-        React.createElement('div',{className:'flex-1'},React.createElement('p',{className:`text-sm ${o.paid?'line-through text-slate-400':'text-slate-800'}`},o.description),React.createElement('p',{className:'text-xs text-slate-500'},g?(((g.goal_type||'save')==='spend'?'Payment towards ':'Paid from savings of ')+(g.emoji?g.emoji+' ':'')+g.name):'From this month\'s income')),
-        React.createElement('span',{className:'text-sm font-medium text-slate-800'},gbp2(o.amount)),
+        React.createElement('div',{className:'flex-1'},React.createElement('p',{className:`text-sm ${o.paid?'line-through text-slate-400':'text-slate-800'}`},o.description),React.createElement('p',{className:'text-xs text-slate-500'},g?(((g.goal_type||'save')==='spend'?'Payment towards ':'Paid from savings of ')+(g.emoji?g.emoji+' ':'')+g.name):'From this month\'s income'),
+          (oneoffLines[o.id]||[]).length>0&&React.createElement('p',{className:'text-xs text-emerald-700 mt-0.5'},'From the bank: '+oneoffLines[o.id].map(x=>gbp2(x.amount)+' on '+shortDate(x.tx.transaction_date)+' ('+x.tx.description+')').join(', '))),
+        (()=>{const l=(oneoffLines[o.id]||[]).reduce((t,x)=>t+x.amount,0);const a=parseFloat(o.amount)||0;return React.createElement('span',{className:'text-sm font-medium text-slate-800 text-right'},l>0?gbp2(l):gbp2(a),l>0&&Math.abs(l-a)>0.5&&React.createElement('span',{className:'block text-[10px] font-normal text-slate-400'},(o.paid?'planned ':'of ')+gbp2(a)+(!o.paid&&a>l?' · '+gbp2(a-l)+' to go':'')));})(),
         React.createElement('button',{onClick:()=>removeOneoff(o.id),className:'text-xs text-slate-400 hover:text-red-600'},'remove'));})),
       monthOneoffs.length>0&&React.createElement('p',{className:'text-xs text-slate-400 mb-3'},(()=>{const inc=o=>{if(!o.goal_id)return true;const g=goals.find(x=>x.id===o.goal_id);return !g||(g.goal_type||'save')==='spend';};return 'From income this month: '+gbp(monthOneoffs.filter(inc).reduce((s,o)=>s+(parseFloat(o.amount)||0),0))+' · from savings: '+gbp(monthOneoffs.filter(o=>!inc(o)).reduce((s,o)=>s+(parseFloat(o.amount)||0),0));})()),
       oneoffForm?React.createElement('div',{className:'grid grid-cols-2 sm:grid-cols-4 gap-2 items-end bg-slate-50 border border-slate-200 rounded-lg p-3'},
