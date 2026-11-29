@@ -172,6 +172,8 @@ export async function gatherPlanInput(sb, monthId) {
     const today = new Date().toISOString().slice(0, 10);
     const days = (a, b) => Math.round((new Date(b + 'T00:00:00Z') - new Date(a + 'T00:00:00Z')) / 864e5) + 1;
     const oneOffRows = (oneoffs || []).filter((o) => o.month_id === m.id);
+    const kindOf = (cat) => { const n = (cat || '').toLowerCase(); return n === 'income' ? 'income' : n.startsWith('fixed') ? 'fixed' : (n.includes('saving') || n.includes('debt')) ? 'commit' : 'variable'; };
+    const sumK = (k, f) => money(lines.filter((l) => kindOf(l.category) === k).reduce((s, l) => s + (f(l) || 0), 0));
     // In the month in progress a debit is missing only once its usual date + 4 days has passed (day 12 with no
     // history); one not yet due is listed in fixed_due_later instead.
     const inProgress = m === planMonth && !(endIso && today > endIso);
@@ -189,8 +191,6 @@ export async function gatherPlanInput(sb, monthId) {
       if (l.budget > 0 && Math.abs(l.actual - l.budget) / l.budget > 0.05) return { line: l.name, expected: l.budget, paid: l.actual, status: 'changed' };
       return null;
     }).filter(Boolean);
-    const kindOf = (cat) => { const n = (cat || '').toLowerCase(); return n === 'income' ? 'income' : n.startsWith('fixed') ? 'fixed' : (n.includes('saving') || n.includes('debt')) ? 'commit' : 'variable'; };
-    const sumK = (k, f) => money(lines.filter((l) => kindOf(l.category) === k).reduce((s, l) => s + (f(l) || 0), 0));
     const available = money(sumK('income', (l) => l.budget) + adhocRows.reduce((s, a) => s + (parseFloat(a.amount) || 0), 0) - sumK('fixed', (l) => l.budget) - sumK('commit', (l) => l.budget) - oneOffRows.filter((o) => !o.goal_id).reduce((s, o) => s + (parseFloat(o.amount) || 0), 0));
     return {
       label: m.month_label,
@@ -268,7 +268,8 @@ export async function gatherPlanInput(sb, monthId) {
     }),
     savings: (() => {
       const snap = (savingsRows || [])[0];
-      const claimed = money((goals || []).filter((g) => g.is_active !== false).reduce((s, g) => s + (parseFloat(g.current_amount) || 0), 0));
+      // paying-off goals' money has already left the account, so only saving-up goals claim the balance
+      const claimed = money((goals || []).filter((g) => g.is_active !== false && g.goal_type !== 'spend').reduce((s, g) => s + (parseFloat(g.current_amount) || 0), 0));
       return snap ? { balance: money(snap.balance), as_of: snap.as_of, claimed_by_goals: claimed, unallocated: money(parseFloat(snap.balance) - claimed) } : { balance: null, note: 'No savings balance entered yet.', claimed_by_goals: claimed };
     })(),
     prior_plan: priorPlan?.plan
