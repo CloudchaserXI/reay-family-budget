@@ -131,12 +131,16 @@ const pct=(n,d)=>d?`${((n/d)*100).toFixed(0)}%`:'0%';
 const CAT_COLORS={Income:'#10B981',Fixed:'#1B3A6B',Variable:'#3B82F6',Pets:'#F59E0B',Savings:'#8B5CF6','Savings & debt':'#8B5CF6'};
 const PIE_COLORS=['#1B3A6B','#3B82F6','#F59E0B','#8B5CF6','#EC4899'];
 
+// England & Wales bank holidays (same rule as the server's ukBankHolidays), for paydays.
+function ukBankHolidays(y){const iso=d=>toISO(d);const out=new Set();const nextMon=d=>{while(d.getDay()!==1)d.setDate(d.getDate()+1);return d;};const lastMon=m=>{const d=new Date(y,m+1,0);while(d.getDay()!==1)d.setDate(d.getDate()-1);return d;};
+  const a=y%19,b=Math.floor(y/100),c=y%100,d0=Math.floor(b/4),e=b%4,f=Math.floor((b+8)/25),g=Math.floor((b-f+1)/3),h=(19*a+b-d0-g+15)%30,i=Math.floor(c/4),k=c%4,l=(32+2*e+2*i-h-k)%7,m=Math.floor((a+11*h+22*l)/451);
+  const em=Math.floor((h+l-7*m+114)/31)-1,ed=((h+l-7*m+114)%31)+1;const easter=new Date(y,em,ed);
+  const ny=new Date(y,0,1);out.add(iso(ny.getDay()===0||ny.getDay()===6?nextMon(ny):ny));out.add(iso(new Date(y,em,ed-2)));out.add(iso(new Date(y,em,ed+1)));out.add(iso(nextMon(new Date(y,4,1))));out.add(iso(lastMon(4)));out.add(iso(lastMon(7)));
+  const xd=new Date(y,11,25).getDay();const add=(...ds)=>ds.forEach(dd=>out.add(iso(new Date(y,11,dd))));if(xd===6)add(27,28);else if(xd===0)add(26,27);else if(xd===5)add(25,28);else add(25,26);return out;}
 function closestWorkingDay25(year,month){
   const d=new Date(year,month,25);
-  const dow=d.getDay();
-  // Payday falling on a weekend is paid on the Friday before (Sat → 24th, Sun → 23rd).
-  if(dow===6)d.setDate(24);
-  else if(dow===0)d.setDate(23);
+  // The 25th, or the working day before when it is a weekend or a bank holiday (25 Dec 2026, a Friday, pays on the 24th).
+  while(d.getDay()===0||d.getDay()===6||ukBankHolidays(year).has(toISO(d)))d.setDate(d.getDate()-1);
   return d;
 }
 // Local-date ISO string. toISOString() converts to UTC first, which in BST shifted
@@ -1174,13 +1178,13 @@ function Privacy({onBack}){
       React.createElement('h2',{className:'text-xl font-bold text-slate-800'},'Privacy & Data Policy')
     ),
     React.createElement(Card,null,
-      React.createElement('p',{className:'text-xs text-slate-400 mb-6'},'Last updated: April 2026 \u00b7 Applies to: Reay Family Budget'),
+      React.createElement('p',{className:'text-xs text-slate-400 mb-6'},'Last updated: 29 November 2026 \u00b7 Applies to: Reay Family Budget'),
       React.createElement(Section,{title:'1. Who we are'},React.createElement(P,null,'This app is a private family budgeting tool operated by Jarryd Reay for personal use by two authorised family members.'),React.createElement(P,null,'Data controller: Jarryd Reay \u00b7 Contact: reay11@gmail.com')),
-      React.createElement(Section,{title:'2. What data we hold'},React.createElement(P,null,'The app currently stores:'),React.createElement(Ul,{items:['Monthly budget figures - income, outgoings, and savings amounts entered manually','Actual spending figures - amounts entered manually against each budget category','Savings goals - name, target, current amount, deadline, and priority grade','Your email address and authentication credentials (managed by Supabase Auth)']}),React.createElement(P,null,'When Open Banking connects, it will also store:'),React.createElement(Ul,{items:['Bank transaction descriptions and amounts','Category mappings - how transactions map to budget categories','Open Banking consent tokens - time-limited credentials (no passwords stored)']})),
+      React.createElement(Section,{title:'2. What data we hold'},React.createElement(P,null,'The app currently stores:'),React.createElement(Ul,{items:['Monthly budget figures - income, outgoings, and savings amounts entered manually','Actual spending figures - amounts entered manually against each budget category','Savings goals - name, target, current amount, deadline, and priority grade','Your email address and authentication credentials (managed by Supabase Auth)']}),React.createElement(P,null,'From statement imports and, once connected, Open Banking (read-only):'),React.createElement(Ul,{items:['Bank transaction dates, descriptions and amounts','Category mappings - how transactions map to budget lines','Names and balances of linked accounts and credit cards (no account numbers or card numbers)','Card balances, interest rates and payment dates entered for planning','Open Banking consent tokens - time-limited credentials (no passwords stored)']})),
       React.createElement(Section,{title:'3. Why we hold it'},React.createElement(P,null,'All data is held solely to power the budgeting, goal-tracking, and spending analysis features.')),
       React.createElement(Section,{title:'4. Legal basis (UK GDPR)'},React.createElement(P,null,'The legal basis is legitimate interests - personal financial management of the Reay family household.')),
-      React.createElement(Section,{title:'5. Where data is stored'},React.createElement(Ul,{items:['Supabase (PostgreSQL) - AWS eu-west-2 (London). Encrypted at rest and in transit.','Vercel (web hosting) - static files only.','Anthropic Claude API (future) - anonymised budget summaries only.','Open Banking provider (future) - regulated UK provider, read-only access.']})),
-      React.createElement(Section,{title:'6. How long we keep it'},React.createElement(Ul,{items:['Transaction data (actuals) - rolling 2-year window; older data deleted each January.','Budget configuration - retained indefinitely.','Savings goals - retained until manually deleted.','Open Banking tokens (future) - auto-expire after 90 days.']})),
+      React.createElement(Section,{title:'5. Where data is stored'},React.createElement(Ul,{items:['Supabase (PostgreSQL) - AWS eu-west-2 (London). Encrypted at rest and in transit.','Vercel (web hosting) - static files only.','Anthropic Claude API - budget figures and transaction descriptions are sent to categorise transactions and draft the monthly plan, under Anthropic\'s commercial API terms.','Enable Banking (Open Banking) - regulated provider, read-only access to accounts the household links; no bank passwords are seen or stored by this app.']})),
+      React.createElement(Section,{title:'6. How long we keep it'},React.createElement(Ul,{items:['Transaction data - kept while the household uses the app; deleted on request.','Budget configuration - retained indefinitely.','Savings goals - retained until manually deleted.','Open Banking consent - expires after 90 days and must be renewed by the account holder.']})),
       React.createElement(Section,{title:'7. Access and security'},React.createElement(P,null,'Access is restricted to two authorised email addresses. Supabase Row Level Security is in place.')),
       React.createElement(Section,{title:'8. Your rights (UK GDPR)'},React.createElement(P,null,'You have the right to access, deletion, rectification, portability, and objection. Contact reay11@gmail.com.')),
       React.createElement(Section,{title:'9. Changes to this policy'},React.createElement(P,null,'This policy will be updated before any new data processing activity begins.'))
@@ -1697,7 +1701,7 @@ function Plan({d,session}){
   );
 }
 function App(){
-  const[page,setPage]=useState('dashboard');
+  const[page,setPage]=useState(()=>new URLSearchParams(window.location.search).get('page')==='privacy'?'privacy':'dashboard');
   const[authLoading,setAuthLoading]=useState(true);
   const[session,setSession]=useState(null);
   const[loading,setLoading]=useState(true);
@@ -1810,6 +1814,7 @@ function App(){
   },[loading,months]);
 
   if(authLoading)return React.createElement('div',{className:'min-h-screen flex flex-col items-center justify-center gap-4 bg-slate-100'},React.createElement(Spinner),React.createElement('p',{className:'text-slate-500 text-sm'},'Loading…'));
+  if(!session&&new URLSearchParams(window.location.search).get('page')==='privacy')return React.createElement('div',{className:'max-w-3xl mx-auto px-4 py-8'},React.createElement(Privacy,{onBack:()=>{window.location.href='/';}}));
   if(!session)return React.createElement(Login);
 
   const shared={categories,items,allItems,months,actuals,monthBudgets,adhocList,goals,selectedMonth,setSelectedMonth,refresh,obTransactions,obMappings,debts,plans,oneoffs,savings,debtPayments,patchMappings:fn=>setObMappings(prev=>fn(prev))};

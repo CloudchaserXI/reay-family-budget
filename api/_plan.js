@@ -1,3 +1,4 @@
+import { workingDayOnOrBefore } from './_enablebanking.js';
 // Monthly plan: gathers everything the household budget knows about the month
 // just closed and the month in progress, asks Claude for a structured plan
 // (review, debt payments, goal allocations, budget tweaks), and stores it as a
@@ -131,11 +132,49 @@ export function estimateMinimum(d) {
 }
 
 // Budget months run payday to payday. Payday is the 25th, or the Friday before when the 25th is a weekend.
-function paydayIso(y, m) { // m: 0-11, the calendar month the payday falls in
-  const d = new Date(Date.UTC(y, m, 25));
-  const wd = d.getUTCDay();
-  if (wd === 6) d.setUTCDate(24); else if (wd === 0) d.setUTCDate(23);
-  return d.toISOString().slice(0, 10);
+function paydayIso(y, m) { // m: 0-11, the calendar month the payday falls in; weekends and bank holidays move it back
+  return workingDayOnOrBefore(y, m, 25);
+}
+// Pay runs learned from the bank: for each salary line, either "last working day of the month" or a fixed day that moves
+// to the Friday before when it falls on a weekend. Learned from confirmed credits; a payment that landed on a Friday
+// may have been brought forward, so a Monday-to-Thursday credit shows the true day best.
+function lastWorkingDayIso(y, m) {
+  return workingDayOnOrBefore(y, m, 31);
+}
+function learnPayRule(dates) {
+  if (!dates.length) return null;
+  const parts = dates.map((iso) => ({ iso, y: Number(iso.slice(0, 4)), m: Number(iso.slice(5, 7)) - 1, day: Number(iso.slice(8, 10)), wd: new Date(iso + 'T00:00:00Z').getUTCDay() }));
+  if (parts.some((x) => x.day >= 26 && x.iso === lastWorkingDayIso(x.y, x.m))) return { type: 'last_working_day' };
+  const weekday = parts.filter((x) => x.wd >= 1 && x.wd <= 4);
+  const day = (weekday.length ? weekday : parts).reduce((mx, x) => Math.max(mx, x.day), 0);
+  return { type: 'day', day };
+}
+function payDateFor(rule, y, m) {
+  if (rule.type === 'last_working_day') return lastWorkingDayIso(y, m);
+  return workingDayOnOrBefore(y, m, rule.day);
+}
+// The budget months that can fund a bill due on a date, each with the pay runs that land in it before the due date.
+// A month counts when at least one pay run lands before the bill; the planner sees which (e.g. only Charlie's).
+function fundingMonths(planMonthDate, dueIso, payRules) {
+  const out = [];
+  if (!planMonthDate || !dueIso) return out;
+  let y = Number(planMonthDate.slice(0, 4)), m = Number(planMonthDate.slice(5, 7)) - 1;
+  for (let guard = 0; guard < 36; guard++) {
+    const start = m === 0 ? paydayIso(y - 1, 11) : paydayIso(y, m - 1);
+    if (start > dueIso) break;
+    const end = paydayIso(y, m); // the next month's start
+    const runs = [];
+    for (const pr of payRules) {
+      for (const [yy, mm] of [[m === 0 ? y - 1 : y, m === 0 ? 11 : m - 1], [y, m]]) {
+        const d = payDateFor(pr.rule, yy, mm);
+        if (d >= start && d < end && d <= dueIso) runs.push({ pay: pr.line, date: d });
+      }
+    }
+    const label = new Date(Date.UTC(y, m, 1)).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+    if (runs.length || !payRules.length) out.push({ month: label, pay_runs_before_due: runs.sort((a, b) => (a.date < b.date ? -1 : 1)) });
+    m += 1; if (m > 11) { m = 0; y += 1; }
+  }
+  return out;
 }
 // The budget months from the plan month up to and including the one a date falls in. A budget month labelled
 // "February 2027" starts on the January 2027 payday, so a bill due on 30 Jan 2027 is paid from February's money.
@@ -232,6 +271,12 @@ export async function gatherPlanInput(sb, monthId) {
       one_offs_still_to_pay_from_income: { total: money(oneoffsStill.reduce((s, x) => s + x.amount, 0)), items: oneoffsStill },
     };
   };
+  const incomeLines = (items || []).filter((it) => /^income$/i.test((categories || []).find((c) => c.id === it.category_id)?.name || '') && money(it.budget_amount) > 0);
+  const payRules = incomeLines.map((it) => {
+    const dates = (paidRows || []).filter((r) => r.item_id === it.id && parseFloat(r.ob_transactions?.amount) >= 500).map((r) => r.ob_transactions.transaction_date).filter(Boolean);
+    const rule = learnPayRule(dates);
+    return rule ? { line: it.name, rule } : null;
+  }).filter(Boolean);
   const catName = (id) => (categories || []).find((c) => c.id === id)?.name || 'Other';
   const linesFor = (m) => {
     if (!m) return null;
@@ -338,7 +383,8 @@ export async function gatherPlanInput(sb, monthId) {
       .filter((g) => g.is_active !== false)
       .map((g) => ({ goal_id: g.id, name: g.name, kind: g.goal_type === 'spend' ? 'paying off' : 'saving up', priority: PRIORITY[g.priority] || 'Should', target: /emergency/i.test(g.name) && tier ? money(tier * essentials.monthly_essentials) : money(g.target_amount), [g.goal_type === 'spend' ? 'paid_so_far' : 'saved_so_far']: money(g.current_amount), target_date: g.target_date,
         // For a paying-off goal: the budget months (paydays) that can still fund it, and the even split across them.
-        ...(g.goal_type === 'spend' && g.target_date ? (() => { const ms = budgetMonthsUntil(planMonth.month_date, g.target_date); const gap = Math.max(0, money(g.target_amount) - money(g.current_amount)); return { budget_months_that_can_fund_it: ms, even_split_per_month: ms.length ? money(gap / ms.length) : gap }; })() : {}) })),
+        ...(g.goal_type === 'spend' && g.target_date ? (() => { const ms = fundingMonths(planMonth.month_date, g.target_date, payRules); const gap = Math.max(0, money(g.target_amount) - money(g.current_amount)); return { budget_months_that_can_fund_it: ms, even_split_per_month: ms.length ? money(gap / ms.length) : gap }; })() : {}) })),
+    pay_runs: payRules.map((pr) => ({ pay: pr.line, when: pr.rule.type === 'last_working_day' ? 'last working day of the month' : 'the ' + pr.rule.day + 'th, or the working day before at a weekend or bank holiday' })),
     debts: (debts || []).map((d) => {
       // Card payments already made in the plan month: from the current account (Credit Card Payments lines whose
       // description contains bank_match) and from other accounts (typed in the Plan tab).
@@ -398,7 +444,7 @@ How their budget works:
 - Debts have a balance, an APR and a minimum payment. "full_rate_balance" is the part charged at the APR. "promo" is a balance transfer or 0% deal: its balance, rate, end date, months left and the monthly amount that clears it in time. Order of attack: (1) every minimum; (2) each promo's monthly_to_clear_in_time, treated as a commitment like a paying-off goal and never cut, because the whole promo balance reverts to the full APR on the end date; (3) spare money to the highest-APR full_rate_balance first. UK card payments above the minimum go to the highest-rate part of a card first, so paying extra into a card that holds both clears its full-rate part before touching the promo. Never suggest spending on a card that holds a promo balance: new purchases there are charged at the full APR. Paying down high-APR debt beats funding Could / Nice to have goals; Must goals (emergency fund) still get something. Where statement_day and pay_by_day are given, say in the rationale when the payment should land (before pay_by_day). In the watch list, flag any promo that ends within 3 months.
 - One-offs are known irregular costs for the month (car service, holiday balance, a birthday). One paid from "this month income" comes off the money available before any allocation. One linked to a goal is paid from that goal's savings: it does not hit this month's income, but it shows the goal is being spent and may need topping up.
 - Two kinds of goal. "saving up": money stays in the single savings account (the Emergency Fund is simply its un-earmarked part); an allocation is a transfer to savings and sits inside the Goals Funding line. "paying off": a cost settled in instalments before its date (flights, accommodation, a builder); an allocation is a payment that leaves the account this month, on top of Goals Funding, and it reduces what is available for day-to-day. Keep the two apart in your arithmetic.
-- Goal urgency: the gap to fund is target minus saved (or total cost minus paid); spread it over the budget months that can still fund it ("budget_months_that_can_fund_it": a budget month starts on the payday before it, so a bill due on 30 January is paid from the February budget month, whose payday is 25 January). Use "even_split_per_month" unless there is a reason to front-load, and say the reason. A goal due within two months that still has a gap is urgent whatever its grade. A goal already past its date with a gap needs a decision, not silent funding.
+- Goal urgency: the gap to fund is target minus saved (or total cost minus paid); spread it over the budget months that can still fund it ("budget_months_that_can_fund_it": each month that has at least one pay run landing before the due date, with the pay runs that do; "pay_runs" says when each salary lands, learned from the bank. In a final month where only one pay run lands before the bill, only that pay can fund it). Use "even_split_per_month" unless there is a reason to front-load, and say the reason. A goal due within two months that still has a gap is urgent whatever its grade. A goal already past its date with a gap needs a decision, not silent funding.
 - "savings" is the real savings account balance as last entered, with what the goals claim between them. Unallocated money is either a cash buffer (they want one) or spare to put against a goal or the card; if the goals claim more than the balance, say so in the watch list rather than planning on it.
 - "actual" is null where nothing has been recorded yet. Early in a month that is normal. If the prior month has no actuals at all, say the review is not possible yet rather than inventing one.
 

@@ -118,12 +118,48 @@ export const adjustActual = (sb, monthId, itemId) => recomputeActual(sb, monthId
 
 // Payday rule shared with the page: the 25th of the previous calendar month, or
 // the Friday before when that is a weekend.
-function paydayFor(year, monthIndex) {
-  const d = new Date(Date.UTC(year, monthIndex, 25));
-  const dow = d.getUTCDay();
-  if (dow === 6) d.setUTCDate(24);
-  else if (dow === 0) d.setUTCDate(23);
+// England & Wales bank holidays for a year, as YYYY-MM-DD (substitute days included). Pay due on a holiday or a
+// weekend lands on the working day before.
+export function ukBankHolidays(y) {
+  const iso = (d) => d.toISOString().slice(0, 10);
+  const day = (m, d) => new Date(Date.UTC(y, m, d));
+  const nextMonday = (d) => { while (d.getUTCDay() !== 1) d.setUTCDate(d.getUTCDate() + 1); return d; };
+  const lastMonday = (m) => { const d = new Date(Date.UTC(y, m + 1, 0)); while (d.getUTCDay() !== 1) d.setUTCDate(d.getUTCDate() - 1); return d; };
+  // Easter Sunday (anonymous Gregorian computus)
+  const a = y % 19, b = Math.floor(y / 100), c = y % 100, d0 = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25), g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d0 - g + 15) % 30, i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const em = Math.floor((h + l - 7 * m + 114) / 31) - 1, ed = ((h + l - 7 * m + 114) % 31) + 1;
+  const easter = day(em, ed);
+  const out = new Set();
+  const ny = day(0, 1); out.add(iso(ny.getUTCDay() === 0 || ny.getUTCDay() === 6 ? nextMonday(ny) : ny));
+  out.add(iso(new Date(easter.getTime() - 2 * 864e5)));
+  out.add(iso(new Date(easter.getTime() + 864e5)));
+  out.add(iso(nextMonday(day(4, 1))));
+  out.add(iso(lastMonday(4)));
+  out.add(iso(lastMonday(7)));
+  const xmas = day(11, 25).getUTCDay();
+  if (xmas === 6) { out.add(`${y}-12-27`); out.add(`${y}-12-28`); }
+  else if (xmas === 0) { out.add(`${y}-12-26`); out.add(`${y}-12-27`); }
+  else if (xmas === 5) { out.add(`${y}-12-25`); out.add(`${y}-12-28`); }
+  else { out.add(`${y}-12-25`); out.add(`${y}-12-26`); }
+  return out;
+}
+export function isWorkingDay(d) {
+  const wd = d.getUTCDay();
+  return wd !== 0 && wd !== 6 && !ukBankHolidays(d.getUTCFullYear()).has(d.toISOString().slice(0, 10));
+}
+// The working day on or before a date.
+export function workingDayOnOrBefore(y, m, dayOfMonth) {
+  const dim = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  const d = new Date(Date.UTC(y, m, Math.min(dayOfMonth, dim)));
+  while (!isWorkingDay(d)) d.setUTCDate(d.getUTCDate() - 1);
   return d.toISOString().slice(0, 10);
+}
+
+// Payday (and so the start of a budget month): the 25th, or the working day before when the 25th is a weekend or a
+// bank holiday (25 December 2026 is a Friday and Christmas Day: paid Thursday 24th).
+function paydayFor(year, monthIndex) {
+  return workingDayOnOrBefore(year, monthIndex, 25);
 }
 
 // Makes sure budget months exist to cover `dateStr`, creating them forward one
