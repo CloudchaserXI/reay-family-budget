@@ -1191,6 +1191,21 @@ function Privacy({onBack}){
     )
   );
 }
+// Terms of use: a short, plain page, public at /?page=terms (needed by Enable Banking for a production app).
+function Terms({onBack}){
+  const sec=(t,...ps)=>React.createElement('div',{className:'mb-6'},React.createElement('h3',{className:'text-base font-bold text-slate-800 mb-2 pb-2 border-b border-slate-100'},t),...ps.map((p,i)=>React.createElement('p',{key:i,className:'text-sm text-slate-600 leading-relaxed mb-2'},p)));
+  return React.createElement('div',{className:'space-y-6'},
+    React.createElement('div',{className:'flex items-center gap-3'},
+      React.createElement('button',{onClick:onBack,className:'text-slate-400 hover:text-slate-700'},'←'),
+      React.createElement('h2',{className:'text-xl font-bold text-slate-800'},'Terms of Use')),
+    React.createElement('div',{className:'bg-white rounded-xl border border-slate-200 p-6 shadow-sm'},
+      React.createElement('p',{className:'text-xs text-slate-400 mb-6'},'Last updated: 29 November 2026 · Applies to: Reay Family Budget'),
+      sec('1. What this is','Reay Family Budget is a private budgeting tool run by Jarryd Reay for his own household. It is not a commercial service and is not offered to the public. Only two authorised family members can sign in.'),
+      sec('2. Bank data','With the account holder\'s consent, the app reads transactions and balances from the household\'s own bank and card accounts, read-only, through Enable Banking, a regulated open banking provider. It cannot move money or make payments. Consent lasts up to 90 days, can be withdrawn at any time by disconnecting in the app or at the bank, and the app never sees bank passwords.'),
+      sec('3. Not financial advice','Plans and suggestions in the app, including those drafted with an AI model, are budgeting aids for the household\'s own use, not regulated financial advice. Decisions about payments, credit and savings remain the account holders\' own.'),
+      sec('4. Data','How data is held and used is set out in the Privacy & Data Policy at /?page=privacy.'),
+      sec('5. Contact','Questions about these terms: reay11@gmail.com.')));
+}
 function Banking({d,session}){
   const{items,allItems,categories,actuals,monthBudgets,obTransactions,obMappings,selectedMonth,months,refresh,patchMappings}=d;
   const lineName=id=>(allItems||items).find(i=>i.id==id)?.name||'Unknown';
@@ -1701,7 +1716,7 @@ function Plan({d,session}){
   );
 }
 function App(){
-  const[page,setPage]=useState(()=>new URLSearchParams(window.location.search).get('page')==='privacy'?'privacy':'dashboard');
+  const[page,setPage]=useState(()=>{const q=new URLSearchParams(window.location.search).get('page');return q==='privacy'||q==='terms'?q:'dashboard';});
   const[authLoading,setAuthLoading]=useState(true);
   const[session,setSession]=useState(null);
   const[loading,setLoading]=useState(true);
@@ -1815,6 +1830,7 @@ function App(){
 
   if(authLoading)return React.createElement('div',{className:'min-h-screen flex flex-col items-center justify-center gap-4 bg-slate-100'},React.createElement(Spinner),React.createElement('p',{className:'text-slate-500 text-sm'},'Loading…'));
   if(!session&&new URLSearchParams(window.location.search).get('page')==='privacy')return React.createElement('div',{className:'max-w-3xl mx-auto px-4 py-8'},React.createElement(Privacy,{onBack:()=>{window.location.href='/';}}));
+  if(!session&&new URLSearchParams(window.location.search).get('page')==='terms')return React.createElement('div',{className:'max-w-3xl mx-auto px-4 py-8'},React.createElement(Terms,{onBack:()=>{window.location.href='/';}}));
   if(!session)return React.createElement(Login);
 
   const shared={categories,items,allItems,months,actuals,monthBudgets,adhocList,goals,selectedMonth,setSelectedMonth,refresh,obTransactions,obMappings,debts,plans,oneoffs,savings,debtPayments,patchMappings:fn=>setObMappings(prev=>fn(prev))};
@@ -1831,12 +1847,15 @@ function App(){
       page==='history'&&React.createElement(History,{d:shared}),
       page==='banking'&&React.createElement(Banking,{d:shared,session}),
       page==='plan'&&React.createElement(Plan,{d:shared,session}),
-      page==='privacy'&&React.createElement(Privacy,{onBack:()=>setPage('dashboard')})
+      page==='privacy'&&React.createElement(Privacy,{onBack:()=>setPage('dashboard')}),
+      page==='terms'&&React.createElement(Terms,{onBack:()=>setPage('dashboard')})
     )),
     React.createElement('footer',{className:'text-center text-xs text-slate-400 py-3 border-t border-slate-200 bg-white flex items-center justify-center gap-3'},
       React.createElement('span',null,'\uD83C\uDFE1 Reay Family Budget \u00b7 Built with React + Supabase'),
       React.createElement('span',{className:'text-slate-200'},'|'),
-      React.createElement('button',{onClick:()=>setPage('privacy'),className:'hover:text-slate-600 underline underline-offset-2 transition-colors'},'Privacy & Data Policy')
+      React.createElement('button',{onClick:()=>setPage('privacy'),className:'hover:text-slate-600 underline underline-offset-2 transition-colors'},'Privacy & Data Policy'),
+      React.createElement('span',{className:'text-slate-200'},'|'),
+      React.createElement('button',{onClick:()=>setPage('terms'),className:'hover:text-slate-600 underline underline-offset-2 transition-colors'},'Terms of Use')
     )
   );
 }
