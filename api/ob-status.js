@@ -50,13 +50,31 @@ export default async function handler(req, res) {
       consentExpiry: connection.consent_expiry,
       // Linked accounts with the last balance read (no account numbers are stored).
       accounts: (connection.accounts || []).map((a) => ({
-        uid: a.uid, name: a.name, institution: a.institution || null, product: a.product, type: a.cash_account_type, role: a.role ?? null, useBalance: a.use_balance !== false,
+        uid: a.uid, name: a.name, institution: a.institution || null, product: a.product, type: a.cash_account_type, role: a.role ?? null, useBalance: a.use_balance !== false, linked: !!a.debt_id,
         status: a.status || null, problem: a.problem || null, balance: a.balance ?? null, balanceAt: a.balance_at || null,
       })),
     });
   } catch (err) {
     console.error('Status error:', err.message);
     res.status(err.statusCode || 500).json({ error: err.message });
+  }
+}
+
+// Diagnostic: Lunch Flow can report one card payment twice under two ids. Logs the raw lines of any payee and amount
+// that appears more than once within two days on the current account, so the pattern can be read from the Vercel log.
+function logRepeats(list) {
+  const txs = Array.isArray(list) ? list : [];
+  if (txs[0]) console.log('LF fields ' + JSON.stringify(Object.keys(txs[0])));
+  const groups = new Map();
+  for (const x of txs) {
+    const k = String(x.description || x.merchant || '').trim().toLowerCase() + '|' + Number(x.amount);
+    groups.set(k, [...(groups.get(k) || []), x]);
+  }
+  let n = 0;
+  for (const g of groups.values()) {
+    if (g.length < 2 || n >= 15) continue;
+    const d = g.map((x) => Date.parse(String(x.date).slice(0, 10))).sort((p, q) => p - q);
+    if (d.some((v, i) => i && v - d[i - 1] <= 2 * 864e5)) { n++; console.log('LF repeat ' + JSON.stringify(g)); }
   }
 }
 
@@ -90,6 +108,7 @@ async function listForSetup(sb, userId) {
     const id = encodeURIComponent(a.uid);
     const [b, t] = await Promise.all([lf(`/accounts/${id}/balance`), lf(`/accounts/${id}/transactions?from=${from}&to=${today}`)]);
     const amount = Number(b.body?.balance?.amount);
+    if (t.ok && saved.find((x) => x.uid === a.uid)?.role === 'current') logRepeats(t.body?.transactions);
     const recent = (t.ok && Array.isArray(t.body?.transactions) ? t.body.transactions : [])
       .filter((x) => x && !x.isPending && /^\d{4}-\d{2}-\d{2}/.test(String(x.date || '')) && Number.isFinite(Number(x.amount)))
       .sort((x, y) => String(y.date).localeCompare(String(x.date)))
