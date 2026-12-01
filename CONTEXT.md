@@ -165,7 +165,7 @@ Both views use `COALESCE(month_budgets.budget_amount, budget_items.budget_amount
 #### Open banking tables (added April–June 2026)
 
 - `ob_connections` — one row per user: `institution_id`, `status` (pending / connected / expired), `session_id`, `authorization_id`, `account_ids[]`, `consent_expiry`, `last_pull_at`. Legacy columns `access_token`, `refresh_token`, `requisition_id`, `token_expiry` are unused by Enable Banking.
-- `ob_transactions` — bank transactions from either source: `provider_transaction_id` (unique with `user_id`; CSV imports use `csv:` + a hash of account, date, amount, description and balance so re-imports dedupe), `account_id`, `transaction_date`, `description`, `amount` (debits negative), `currency`, `transaction_type` (Lloyds code such as DD, DEB, SO, BGC).
+- `ob_transactions` — bank transactions from either source: `provider_transaction_id` (unique with `user_id`; CSV imports use `csv:` + a hash of account, date, amount, description and balance so re-imports dedupe), `account_id` (for feed lines the Lunch Flow account id: a line whose `account_id` is a card account, per `ob_connections.accounts` role `card`, is a purchase or credit on that card), `transaction_date`, `description`, `amount` (debits negative), `currency`, `transaction_type` (Lloyds code such as DD, DEB, SO, BGC).
 - `ob_transaction_mappings` — one per transaction (unique on `transaction_id`): `item_id`, `goal_id` + `goal_applied` (spent from a goal; applied once on confirm), `month_id` (payday-to-payday month the transaction date falls in), `confidence`, `source` (`ai`, or `pending` when Claude was unavailable), `confirmed`, `ignored`. Confirmed, non-ignored mappings are what feed `month_actuals`; `ob-confirm` moves amounts between lines idempotently.
 
 #### `ob_descriptor_rules` (added 28 Nov 2026)
@@ -207,6 +207,8 @@ Savings goals.
 | is_active | bool | |
 | sort_order | int | |
 | priority | int | 1 Must · 2 Should · 3 Could · 4 Nice to have |
+| goal_type | text | `save` (saving up) or `spend` (paying off) |
+| pay_by | text | Paying-off goals only: `cash` (bank transfer or cash; also what null means) or `card` (can go on a card). Added 1 Dec 2026 |
 
 **Seeded goals:** Emergency Fund £10k, Family Holiday £5k (Aug 2026), Home Improvement £8k, New Car £15k
 

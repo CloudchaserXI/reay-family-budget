@@ -1,10 +1,11 @@
 import { eb, createSupabase, verifyUser, monthIdFor, ensureMonthsThrough, dropAlreadyHeld } from './_enablebanking.js';
-import { pullLunchFlow } from './_lunchflow.js';
+import { pullLunchFlow, fileCardPayments } from './_lunchflow.js';
 import { categoriseTransactions } from './_categorise.js';
 
-// Pulls the bank feed for every connected user: transactions from current accounts (card accounts are read for their
-// balance only, because their purchases are already covered by the Credit Card Payments line), balances, card
-// balances written onto the linked debts, then categorisation of the new lines.
+// Pulls the bank feed for every connected user: transactions from the current account and from the cards (a purchase
+// on a card is spending on a budget line like any other; the money a card receives is the other half of a Credit Card
+// Payments line and is skipped), balances, card balances written onto the linked debts, then categorisation of the
+// new lines.
 // The feed is Lunch Flow (connection.institution_id 'lunchflow'); the older Enable Banking path is kept below for a
 // connection made that way. Statement (CSV) import stays as the permanent fallback and the two never double up.
 // Called by the daily Vercel cron (Authorization: Bearer CRON_SECRET) or by the signed-in user ("Pull now":
@@ -25,7 +26,7 @@ export default async function handler(req, res) {
     }
 
     const { data: months } = await sb.from('budget_months').select('id, month_label, month_date, start_date').order('month_date', { ascending: true });
-    const report = { usersProcessed: userIds.length, totalPulled: 0, totalCategorized: 0, byRule: 0, heldAlready: 0, balances: 0, cardsUpdated: 0, rateLimited: [], expired: false, problems: [], unassigned: 0, signCheck: null, feedError: null };
+    const report = { usersProcessed: userIds.length, totalPulled: 0, totalCategorized: 0, byRule: 0, heldAlready: 0, balances: 0, cardsUpdated: 0, cardLines: 0, cardPaymentsSkipped: 0, rateLimited: [], expired: false, problems: [], unassigned: 0, signCheck: null, feedError: null };
 
     for (const userId of userIds) {
       const { data: connection } = await sb.from('ob_connections').select('*').eq('user_id', userId).maybeSingle();
@@ -44,8 +45,13 @@ export default async function handler(req, res) {
       }
 
       let allTransactions = [];
+      let cardUids = new Set();
       if (connection.institution_id === 'lunchflow') {
-        const feed = await pullLunchFlow(sb, connection, { userId, fromDefault: fromDate });
+        // A card is read from the start of the budget month in progress the first time, so that month is whole.
+        const today = new Date().toISOString().slice(0, 10);
+        const current = [...(months || [])].reverse().find((m) => (m.start_date || m.month_date) <= today);
+        const feed = await pullLunchFlow(sb, connection, { userId, fromDefault: fromDate, cardFrom: current ? current.start_date || current.month_date : fromDate });
+        cardUids = new Set((feed.details || []).filter((a) => a.role === 'card').map((a) => String(a.uid)));
         report.balances += feed.balances;
         report.cardsUpdated += feed.cardsUpdated;
         report.problems.push(...feed.problems);
@@ -63,9 +69,12 @@ export default async function handler(req, res) {
       }
 
       // Lines already held from a CSV import (same wording and amount within 3 days, used once each) are not stored again.
-      const kept = await dropAlreadyHeld(sb, userId, allTransactions, { fromDate, otherSource: 'csv' });
-      report.heldAlready += allTransactions.length - kept.length;
-      allTransactions = kept;
+      // Card lines are never in a current-account statement, so they are not compared with one.
+      const cardRows = allTransactions.filter((t) => cardUids.has(String(t.account_id)));
+      const currentRows = allTransactions.filter((t) => !cardUids.has(String(t.account_id)));
+      const kept = await dropAlreadyHeld(sb, userId, currentRows, { fromDate, otherSource: 'csv' });
+      report.heldAlready += currentRows.length - kept.length;
+      allTransactions = kept.concat(cardRows);
       const newest = allTransactions.reduce((m, t) => (t.transaction_date > m ? t.transaction_date : m), '');
       const monthsNow = newest ? await ensureMonthsThrough(sb, newest) : months;
       allTransactions = allTransactions.filter((t) => monthIdFor(monthsNow, t.transaction_date));
@@ -79,6 +88,7 @@ export default async function handler(req, res) {
           const { error: upsertError, data: saved } = await sb.from('ob_transactions').upsert(fresh, { onConflict: 'user_id,provider_transaction_id' }).select('id');
           if (upsertError) { console.error('Error saving transactions:', upsertError); report.problems.push('Could not save the new lines: ' + upsertError.message); continue; }
           report.totalPulled += saved?.length || 0;
+          report.cardLines += fresh.filter((t) => cardUids.has(String(t.account_id))).length;
         }
       }
       // Bank side done: move the pull window forward even if categorisation fails.
@@ -86,8 +96,10 @@ export default async function handler(req, res) {
 
       const { data: mappedRows } = await sb.from('ob_transaction_mappings').select('transaction_id').eq('user_id', userId);
       const mappedIds = new Set((mappedRows || []).map((r) => r.transaction_id));
-      const { data: userTxs } = await sb.from('ob_transactions').select('id, description, amount, currency, transaction_date').eq('user_id', userId).order('transaction_date', { ascending: true });
-      const unmapped = (userTxs || []).filter((t) => !mappedIds.has(t.id));
+      const { data: userTxs } = await sb.from('ob_transactions').select('id, description, amount, currency, transaction_date, account_id').eq('user_id', userId).order('transaction_date', { ascending: true });
+      const waiting = (userTxs || []).filter((t) => !mappedIds.has(t.id));
+      const unmapped = await fileCardPayments(sb, { userId, transactions: waiting, months: monthsNow, cardUids });
+      report.cardPaymentsSkipped += waiting.length - unmapped.length;
       if (!unmapped.length) continue;
       const { data: items } = await sb.from('budget_items').select('id, name, category_id').eq('is_active', true);
       if (!items?.length || !monthsNow?.length) continue;

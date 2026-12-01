@@ -220,6 +220,11 @@ function computeMonth(d,month){
   let sent=0,back=0;
   for(const mp of obMappings){if(mp.month_id!==month.id||!mp.confirmed||mp.ignored||!commitIds.has(mp.item_id))continue;const t=obTransactions.find(x=>x.id===mp.transaction_id);if(!t)continue;const a=parseFloat(t.amount)||0;if(a<0)sent+=Math.abs(a);else back+=a;}
   m.commitSent=sent;m.commitBack=back;
+  // Spending this month that went on a card in the bank feed. It is counted on its budget line like any other
+  // purchase (a refund comes off), but it has not left the current account: it is owed to the card.
+  const cardUids=new Set((d.debts||[]).filter(x=>x.ob_account_uid!=null).map(x=>String(x.ob_account_uid)));let onCards=0;
+  if(cardUids.size){for(const mp of obMappings){if(mp.month_id!==month.id||!mp.confirmed||mp.ignored||(!mp.item_id&&!mp.oneoff_id))continue;const t=obTransactions.find(x=>x.id===mp.transaction_id);if(!t||!cardUids.has(String(t.account_id)))continue;const a=parseFloat(t.amount)||0;onCards+=a<0?Math.abs(a):-Math.abs(a);}}
+  m.onCards=onCards;
   // Available for day-to-day: income, less fixed, less what is planned for savings & debt (or more if more was sent),
   // plus anything brought back from savings this month.
   m.planned=m.commitPlan>0;
@@ -444,6 +449,7 @@ function MonthPicture({d,month,go}){
           ((mm.left>0&&daysLeft>0?gbp(mm.left/daysLeft)+' a day for the next '+daysLeft+' day'+(daysLeft===1?'':'s')+' · ':'')+'day '+b.dayNow+' of '+b.dayTotal)))),
       React.createElement('div',{className:'text-sm text-blue-200 max-w-md sm:text-right space-y-0.5'},
         !ended&&planRow&&planRow.status==='confirmed'&&(parseFloat(plan?.expected_on_cards)||0)>0&&React.createElement('p',{className:'text-amber-200'},'The plan expects about '+gbp(plan.expected_on_cards)+' more of this month’s spending to go on the cards.'),
+        mm.onCards>0.5&&React.createElement('p',null,gbp(mm.onCards)+' of this month’s spending went on the cards. It is counted here like any other spending and is still owed to the cards.'),
         !ended&&!planRow&&React.createElement('p',{className:'text-amber-200'},'No plan yet this month, so nothing is set aside for cards or savings.'),
         !ended&&planRow&&planRow.status!=='confirmed'&&React.createElement('p',{className:'text-amber-200'},'The plan is drafted but not confirmed, so its card and savings figures are not counted yet.'),
         mm.available<0&&React.createElement('p',{className:'text-red-300 font-semibold'},'Bills, cards and one-offs come to '+gbp(Math.abs(mm.available))+' more than the income expected.'),
@@ -991,19 +997,19 @@ function Goals({d}){
   const totalTarget=saveGoals.reduce((s,g)=>s+parseFloat(g.target_amount),0);
   const overall=totalTarget>0?(totalSaved/totalTarget)*100:0;
 
-  const openNew=()=>{setForm({emoji:'🎯',name:'',target:'',current:'0',date:'',priority:2,type:'save'});setShowNew(true);setEditingId(null);};
-  const openEdit=g=>{setForm({emoji:g.emoji||'🎯',name:g.name,target:g.target_amount,current:g.current_amount,date:g.target_date||'',priority:g.priority||2,type:g.goal_type||'save'});setEditingId(g.id);setShowNew(false);};
+  const openNew=()=>{setForm({emoji:'🎯',name:'',target:'',current:'0',date:'',priority:2,type:'save',payBy:'cash'});setShowNew(true);setEditingId(null);};
+  const openEdit=g=>{setForm({emoji:g.emoji||'🎯',name:g.name,target:g.target_amount,current:g.current_amount,date:g.target_date||'',priority:g.priority||2,type:g.goal_type||'save',payBy:g.pay_by||'cash'});setEditingId(g.id);setShowNew(false);};
   const cancel=()=>{setShowNew(false);setEditingId(null);setForm({});};
 
   const saveNew=async()=>{
     if(!form.name?.trim())return;
     setSaving(true);
-    await sb.from('budget_goals').insert({name:form.name.trim(),target_amount:parseFloat(form.target)||0,current_amount:parseFloat(form.current)||0,emoji:form.emoji||'🎯',target_date:form.date||null,priority:(form.type==='spend'?1:(form.priority||2)),goal_type:form.type||'save',sort_order:goals.length+1});
+    await sb.from('budget_goals').insert({name:form.name.trim(),target_amount:parseFloat(form.target)||0,current_amount:parseFloat(form.current)||0,emoji:form.emoji||'🎯',target_date:form.date||null,priority:(form.type==='spend'?1:(form.priority||2)),goal_type:form.type||'save',pay_by:(form.type==='spend'?(form.payBy||'cash'):null),sort_order:goals.length+1});
     await refresh();setSaving(false);cancel();
   };
   const saveEdit=async()=>{
     setSaving(true);
-    await sb.from('budget_goals').update({name:form.name?.trim()||'Goal',target_amount:parseFloat(form.target)||0,current_amount:parseFloat(form.current)||0,emoji:form.emoji||'🎯',target_date:form.date||null,priority:(form.type==='spend'?1:(form.priority||2)),goal_type:form.type||'save'}).eq('id',editingId);
+    await sb.from('budget_goals').update({name:form.name?.trim()||'Goal',target_amount:parseFloat(form.target)||0,current_amount:parseFloat(form.current)||0,emoji:form.emoji||'🎯',target_date:form.date||null,priority:(form.type==='spend'?1:(form.priority||2)),goal_type:form.type||'save',pay_by:(form.type==='spend'?(form.payBy||'cash'):null)}).eq('id',editingId);
     await refresh();setSaving(false);cancel();
   };
   const deleteGoal=async id=>{
@@ -1086,6 +1092,11 @@ function Goals({d}){
       React.createElement('div',{className:'sm:col-span-2'},
         React.createElement('label',{className:'block text-xs text-slate-400 mb-1'},'Target date (optional)'),
         React.createElement('input',{type:'date',className:'border border-slate-200 rounded-xl px-3 py-2.5 text-sm text-slate-600 w-full',value:form.date||'',onChange:e=>setForm({...form,date:e.target.value})})
+      ),
+      (form.type||'save')==='spend'&&React.createElement('div',{className:'sm:col-span-2'},
+        React.createElement('label',{className:'block text-xs text-slate-400 mb-1'},'How does it have to be paid?'),
+        React.createElement('div',{className:'grid grid-cols-2 gap-1.5'},
+          ...[['cash','Bank transfer or cash','The money has to be in the current account. The plan covers it before spending money.'],['card','Can go on a card','Paid from the account when the cash is there. In a short month the plan may put it on a card.']].map(([v,l,dsc])=>React.createElement('button',{key:v,type:'button',onClick:()=>setForm({...form,payBy:v}),className:`text-left px-3 py-2 rounded-xl border transition-colors ${(form.payBy||'cash')===v?'bg-navy-50 border-navy-300 ring-1 ring-inset ring-navy-200':'bg-white border-slate-200 hover:border-slate-300'}`},React.createElement('p',{className:'text-sm font-semibold text-slate-700'},l),React.createElement('p',{className:'text-[11px] text-slate-400 leading-snug'},dsc))))
       ),
       React.createElement('div',{className:'sm:col-span-2'},
         (form.type||'save')==='spend'&&React.createElement('p',{className:'text-xs text-slate-400'},'Paying-off goals are scheduled by their date and come before any saving-up goal, so they take no grade.'),
@@ -1175,6 +1186,7 @@ function Goals({d}){
               React.createElement('div',{className:'flex flex-wrap items-center gap-2 mt-0.5'},
                 goal.target_date&&React.createElement('p',{className:'text-xs text-slate-400'},`By ${new Date(goal.target_date).toLocaleDateString('en-GB',{month:'short',year:'numeric'})}`),
                 React.createElement(Badge,{color:'slate'},isSpend(goal)?'paying off':'saving up'),
+                isSpend(goal)&&React.createElement(Badge,{color:'slate'},goal.pay_by==='card'?'can go on a card':'cash only'),
                 /emergency/i.test(goal.name)&&ess>0&&React.createElement(Badge,{color:'navy'},(parseFloat(goal.current_amount)/ess).toFixed(1)+' months of essentials · target '+coverTier(parseFloat(goal.current_amount)/ess)+' months'),
                 rem>0&&React.createElement(Badge,{color:'navy'},`${gbp(rem)} ${isSpend(goal)?'to pay':'to save'}`)
               )
@@ -1249,6 +1261,8 @@ function Terms({onBack}){
 function Banking({d,session}){
   const{items,allItems,categories,actuals,monthBudgets,obTransactions,obMappings,selectedMonth,months,refresh,patchMappings}=d;
   const lineName=id=>(allItems||items).find(i=>i.id==id)?.name||'Unknown';
+  // The card a bank line was bought on (null for a current-account line).
+  const cardOf=t=>{if(!t||t.account_id==null)return null;const x=(d.debts||[]).find(x=>x.ob_account_uid!=null&&String(x.ob_account_uid)===String(t.account_id));return x?x.name:null;};
   const[obStatus,setObStatus]=useState(null);const[connecting,setConnecting]=useState(false);const[error,setError]=useState('');const[demoMode,setDemoMode]=useState(false);const[showConnect,setShowConnect]=useState(false);const[lfSetup,setLfSetup]=useState(null);const[lfBusy,setLfBusy]=useState(false);
   const[importing,setImporting]=useState(false);const[importResult,setImportResult]=useState(null);const[importError,setImportError]=useState('');const[ignoreBefore,setIgnoreBefore]=useState('');const[assign,setAssign]=useState({});const[busyId,setBusyId]=useState(null);
   const demoMappings=[
@@ -1284,12 +1298,12 @@ function Banking({d,session}){
   const setLfAccount=(uid,patch)=>setLfSetup(st=>({...st,accounts:st.accounts.map(a=>a.uid===uid?{...a,...patch,guessed:false}:a)}));
   const saveAccounts=async()=>{setLfBusy(true);setError('');try{await obPost({action:'lf-save',accounts:lfSetup.accounts.map(a=>({uid:a.uid,role:a.role,debtId:a.role==='card'?a.debtId:null,useBalance:a.useBalance!==false}))});setLfSetup(null);setShowConnect(false);await loadStatus();setLfBusy(false);await pullNow();}catch(err){setError(err.message);setLfBusy(false);}};
   const lfMoney=n=>(n<0?'\u2212':'')+'\u00a3'+Math.abs(n).toLocaleString('en-GB',{minimumFractionDigits:2,maximumFractionDigits:2});
-  const roleLabel=a=>a.role==='card'||(!a.role&&a.type==='CARD')?'card (balance only)':a.role==='ignore'?'left out':a.role==='current'||(a.role==null&&a.type!=='CARD')?'current account':'new: say what it is';
+  const roleLabel=a=>a.role==='card'||(!a.role&&a.type==='CARD')?'card':a.role==='ignore'?'left out':a.role==='current'||(a.role==null&&a.type!=='CARD')?'current account':'new: say what it is';
   const lfUnassigned=obStatus?.provider==='lunchflow'?(obStatus.accounts||[]).filter(a=>!a.role&&a.status!=='MISSING').length:0;
   // Called as a plain function (never as a component), so its inputs keep their focus between renders.
   const lfSetupPanel=()=>React.createElement('div',{className:'mt-4 bg-white border border-slate-200 rounded-lg p-4 text-left'},
     React.createElement('p',{className:'font-semibold text-slate-800 text-sm'},'Which account is which?'),
-    React.createElement('p',{className:'text-xs text-slate-500 mt-1'},'Lunch Flow does not say which account is a card, so tell the app once. A current account brings its payments in. A card only gives its balance to that card on the Plan tab: its purchases are not brought in, because the card payment from the current account already covers them. If the names do not say which is which (a bank can call them Account 1, 2, 3), go by the latest payments shown under each one. If a balance here does not match your banking app, do not rely on it: leave that card not linked, or untick the balance on the current account, and the plan works from the payments and the figures you type.'),
+    React.createElement('p',{className:'text-xs text-slate-500 mt-1'},'Lunch Flow does not say which account is a card, so tell the app once. A current account brings its payments in. A card brings its purchases in too, to be filed on budget lines like any other spending, and gives its balance to that card on the Plan tab. The money a card receives is skipped, because it is already counted as the card payment from the current account. If the names do not say which is which (a bank can call them Account 1, 2, 3), go by the latest payments shown under each one. If a balance here does not match your banking app, do not rely on it: leave that card not linked, or untick the balance on the current account, and the plan works from the payments and the figures you type.'),
     lfSetup.accounts.length===0&&React.createElement('p',{className:'text-sm text-amber-700 mt-3'},'Lunch Flow has no accounts yet. Connect your banks at lunchflow.app first, then press Find my accounts again.'),
     React.createElement('div',{className:'mt-3 divide-y divide-slate-100'},...lfSetup.accounts.map(a=>React.createElement('div',{key:a.uid,className:'py-2.5 flex flex-wrap items-center gap-x-3 gap-y-2 text-sm'},
       React.createElement('div',{className:'flex-1 min-w-[12rem]'},
@@ -1300,7 +1314,7 @@ function Banking({d,session}){
       React.createElement('select',{value:a.role||'',onChange:e=>setLfAccount(a.uid,{role:e.target.value}),className:'border border-slate-300 rounded-lg px-2 py-1.5 text-sm bg-white text-slate-700'},
         React.createElement('option',{value:''},'Choose…'),
         React.createElement('option',{value:'current'},'Current account: bring in its payments'),
-        React.createElement('option',{value:'card'},'Credit card: balance only'),
+        React.createElement('option',{value:'card'},'Credit card: purchases and balance'),
         React.createElement('option',{value:'ignore'},'Leave out (savings or anything else)')),
       a.role==='card'&&React.createElement('select',{value:a.debtId||'',onChange:e=>setLfAccount(a.uid,{debtId:e.target.value?parseInt(e.target.value,10):null}),className:'border border-slate-300 rounded-lg px-2 py-1.5 text-sm bg-white text-slate-700'},
         React.createElement('option',{value:''},'Not linked to a card on the Plan tab'),
@@ -1459,7 +1473,7 @@ function Banking({d,session}){
         lfSetup&&lfSetupPanel(),
         pullResult&&pullResult.feedError&&React.createElement('p',{className:'text-red-700 text-xs mt-3'},pullResult.feedError),
         pullResult&&(pullResult.problems||[]).length>0&&React.createElement('p',{className:'text-amber-700 text-xs mt-3'},pullResult.problems.join(' · ')),
-        pullResult&&React.createElement('p',{className:'text-emerald-800 text-xs mt-3'},pullResult.totalPulled+' new line'+(pullResult.totalPulled===1?'':'s')+(pullResult.heldAlready?' · '+pullResult.heldAlready+' already here from a statement import':'')+(pullResult.totalCategorized?' · '+pullResult.totalCategorized+' matched automatically':'')+(pullResult.cardsUpdated?' · '+pullResult.cardsUpdated+' card balance'+(pullResult.cardsUpdated===1?'':'s')+' updated':'')+((pullResult.rateLimited||[]).length?' · the bank limits pulls to a few a day; try again later':''))
+        pullResult&&React.createElement('p',{className:'text-emerald-800 text-xs mt-3'},pullResult.totalPulled+' new line'+(pullResult.totalPulled===1?'':'s')+(pullResult.cardLines?' ('+pullResult.cardLines+' from the cards)':'')+(pullResult.heldAlready?' · '+pullResult.heldAlready+' already here from a statement import':'')+(pullResult.totalCategorized?' · '+pullResult.totalCategorized+' matched automatically':'')+(pullResult.cardsUpdated?' · '+pullResult.cardsUpdated+' card balance'+(pullResult.cardsUpdated===1?'':'s')+' updated':'')+((pullResult.rateLimited||[]).length?' · the bank limits pulls to a few a day; try again later':''))
       ):obStatus?.status==='expired'?React.createElement('div',{className:'bg-amber-50 border border-amber-200 text-amber-800 p-4 rounded-lg text-sm'},'Bank consent has run out (UK rules: every 90 days). Reconnect below to carry on.'):null,
       pendingMappings.length>0?React.createElement('div',{className:'bg-blue-50 border border-blue-200 p-4 rounded-lg'},React.createElement('p',{className:'text-blue-800 text-sm font-medium'},'📋 '+pendingMappings.length+' transaction'+(pendingMappings.length===1?'':'s')+' waiting for review. Pick a budget line where needed, then Confirm; Skip anything that is not spending (transfers between your own accounts, refunds). Every decision is remembered: the same payee is matched or skipped automatically next time.')):React.createElement('div',{className:'bg-slate-50 border border-slate-200 p-4 rounded-lg'},React.createElement('p',{className:'text-slate-600 text-sm'},txnsToUse.length?'All transactions confirmed.':'No transactions yet. Import a statement above.')),
       pendingMappings.length>0&&Object.entries(pendingByItem).map(([itemId,txns])=>React.createElement('div',{key:itemId,className:'bg-white border border-slate-200 rounded-lg overflow-hidden'},
@@ -1469,7 +1483,7 @@ function Banking({d,session}){
             React.createElement('div',{className:'flex justify-between items-start mb-3'},
               React.createElement('div',{className:'flex-1'},
                 React.createElement('p',{className:'font-medium text-slate-800'},m.tx.description),
-                React.createElement('p',{className:'text-xs text-slate-500 mt-1'},fmtDate(m.tx.transaction_date)+(m.tx.amount>0?' · money in':''))
+                React.createElement('p',{className:'text-xs text-slate-500 mt-1'},fmtDate(m.tx.transaction_date)+(cardOf(m.tx)?' · on '+cardOf(m.tx)+(m.tx.amount>0?' · refund: file it on the line the purchase was on':''):(m.tx.amount>0?' · money in':'')))
               ),
               React.createElement('p',{className:`font-bold ml-3 ${m.tx.amount>0?'text-emerald-700':'text-slate-800'}`},gbp2(m.tx.amount))
             ),
@@ -1495,7 +1509,7 @@ function Banking({d,session}){
           React.createElement('div',{className:'flex justify-between mb-2'},React.createElement('p',{className:'font-semibold text-slate-700'},itemId==='oneoffs'?'One-offs (not counted as day-to-day)':lineName(itemId)),React.createElement('p',{className:'font-semibold text-slate-700'},gbp2(txns.reduce((s,t)=>s+Math.abs(t.tx.amount),0)))),
           React.createElement('div',{className:'space-y-1 text-sm'},
             ...txns.map(t=>React.createElement('div',{key:t.id,className:'flex justify-between items-center text-slate-600 gap-3'},
-              React.createElement('span',{className:'truncate'},fmtDate(t.tx.transaction_date)+' · '+t.tx.description+(t.oneoff_id?' → '+((d.oneoffs||[]).find(o=>o.id===t.oneoff_id)?.description||'one-off'):'')),
+              React.createElement('span',{className:'truncate'},fmtDate(t.tx.transaction_date)+' · '+t.tx.description+(cardOf(t.tx)?' · on '+cardOf(t.tx):'')+(t.oneoff_id?' → '+((d.oneoffs||[]).find(o=>o.id===t.oneoff_id)?.description||'one-off'):'')),
               React.createElement('span',{className:'flex items-center gap-3 shrink-0'},React.createElement('span',{className:'font-medium'},gbp2(t.tx.amount)),React.createElement('button',{onClick:()=>decide(t,{confirmed:false}),disabled:busyId===t.id,className:'text-xs text-slate-400 hover:text-red-600'},'undo'))
             ))
           )
@@ -1505,7 +1519,7 @@ function Banking({d,session}){
     !demoMode&&!obStatus?.connected&&React.createElement('div',{className:'bg-slate-50 border border-slate-200 rounded-lg p-4'},
       React.createElement('button',{onClick:()=>setShowConnect(!showConnect),className:'text-sm font-medium text-slate-600 hover:text-slate-800 flex items-center gap-2'},(showConnect?'▾':'▸')+' Connect the bank feed (Lunch Flow)'),
       showConnect&&React.createElement('div',{className:'mt-4'},
-        React.createElement('p',{className:'text-slate-500 text-sm'},'A read-only feed of the current account and the card balances, so there is no statement to export. Statement import above keeps working as the backup, and the two never double up.'),
+        React.createElement('p',{className:'text-slate-500 text-sm'},'A read-only feed of the current account and the cards (their purchases and balances), so there is no statement to export. Statement import above keeps working as the backup, and the two never double up.'),
         React.createElement('ol',{className:'text-slate-600 text-sm mt-3 list-decimal pl-5 space-y-1'},
           React.createElement('li',null,'At lunchflow.app, connect Lloyds (the Halifax cards should come with it), American Express and Barclaycard.'),
           React.createElement('li',null,'In Lunch Flow, create an API key.'),

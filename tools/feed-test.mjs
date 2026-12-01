@@ -234,7 +234,7 @@ check('card balances written as amounts owed', db.budget_debts.find((d) => d.id 
 check('premier card (not in the feed) untouched', db.budget_debts.find((d) => d.id === 1).balance === 1935.02);
 const conn = () => db.ob_connections[0];
 check('current account balance stored, ignored accounts not read', conn().accounts.find((a) => a.uid === '101').balance === 2450.11 && conn().accounts.find((a) => a.uid === '103').balance == null && !LF.calls.some((c) => c.startsWith('/accounts/103') || c.startsWith('/accounts/106')));
-check('no card transactions requested', !LF.calls.some((c) => /\/accounts\/10[245]\/transactions/.test(c)));
+check('each card is read from the start of the budget month in progress', ['102', '104', '105'].every((id) => LF.calls.some((c) => c.startsWith('/accounts/' + id + '/transactions?from=2026-11-25'))), JSON.stringify(LF.calls.filter((c) => /transactions/.test(c))));
 check('new lines sent for matching', globalThis.__categorised === 3, String(globalThis.__categorised));
 check('descriptions come from the bank text, merchant as fallback', feedRows().find((t) => t.provider_transaction_id === 'lf:t7').description === 'COSTA COFFEE');
 
@@ -297,6 +297,38 @@ await call(status, { body: { action: 'lf-save', accounts: roles } });
 r = await call(pull);
 const added = db.ob_transactions.filter((t) => String(t.provider_transaction_id).startsWith('lf:'));
 check('reversed amounts are spotted and turned round', r.signCheck.flipped >= 3 && r.totalPulled === 3 && added.find((t) => t.provider_transaction_id === 'lf:t9').amount === -300 && added.find((t) => t.provider_transaction_id === 'lf:t8').amount === 4200 && db.ob_connections[0].accounts.find((a) => a.uid === '101').reverse_amounts === true, JSON.stringify({ s: r.signCheck, pulled: r.totalPulled, a: added.map((t) => [t.provider_transaction_id, t.amount]) }));
+
+// 9b. card purchases come in as lines; the money a card receives is skipped, never counted twice
+db = fresh();
+db.budget_debts.find((d) => d.id === 3).bank_match = 'AMERICAN EXP';
+await call(status, { body: { action: 'lf-save', accounts: roles } });
+LF.tx[102] = [
+  { id: 'c1', amount: -13.26, currency: 'GBP', date: '2026-11-27', description: 'SUNRISE LONDON' },
+  { id: 'c2', amount: 200, currency: 'GBP', date: '2026-11-27', description: 'PAYMENT RECEIVED - THANK YOU' },
+  { id: 'c3', amount: -9.99, currency: 'GBP', date: '2026-11-20', description: 'BEFORE THIS MONTH' },
+  { id: 'c4', amount: 12.5, currency: 'GBP', date: '2026-11-29', description: 'ASOS' }, // a refund
+  { id: 'c5', amount: -3.2, currency: 'GBP', date: '2026-11-27', description: 'COSTA' }, // same shop, price and day as a statement line: still a different payment
+  { id: null, amount: -5, currency: 'GBP', date: '2026-12-01', description: 'PENDING ON CARD', isPending: true },
+];
+// The Amex words its payment oddly; it is recognised by the £163.23 that left the current account the day before.
+LF.tx[104] = [{ id: 'a1', amount: 163.23, currency: 'GBP', date: '2026-11-28', description: 'CREDIT' }, { id: 'a2', amount: -38, currency: 'GBP', date: '2026-11-26', description: 'GOVIA THAMESLINK' }];
+r = await call(pull);
+const cardLine = (id) => db.ob_transactions.find((t) => t.provider_transaction_id === 'lf:' + id);
+const skippedIds = db.ob_transaction_mappings.filter((m) => m.source === 'card-payment').map((m) => db.ob_transactions.find((t) => t.id === m.transaction_id).provider_transaction_id).sort().join();
+check('card purchases are stored with the card they were made on', r.totalPulled === 9 && r.cardLines === 6 && cardLine('c1').account_id === '102' && cardLine('c1').amount === -13.26 && cardLine('a2').account_id === '104', JSON.stringify({ pulled: r.totalPulled, cards: r.cardLines }));
+check('a card line before the month, or still pending, is left out', !cardLine('c3') && !db.ob_transactions.some((t) => /PENDING ON CARD/.test(t.description)));
+check('a card purchase is never taken for a statement line of the same shop and price', !!cardLine('c5') && r.heldAlready === 6, String(r.heldAlready));
+check('money a card received is skipped, by wording or by matching the payment that left the account', r.cardPaymentsSkipped === 2 && skippedIds === 'lf:a1,lf:c2' && db.ob_transaction_mappings.filter((m) => m.source === 'card-payment').every((m) => m.ignored === true && m.confirmed === false && m.item_id === null), JSON.stringify({ n: r.cardPaymentsSkipped, skippedIds }));
+check('purchases and the refund go on to be matched', globalThis.__categorised === 7, String(globalThis.__categorised));
+check('each card remembers how far it has been read', db.ob_connections[0].accounts.find((a) => a.uid === '102').read_to === '2026-12-01' && db.ob_connections[0].accounts.find((a) => a.uid === '102').reverse_amounts === false);
+r = await call(pull);
+check('pulling again brings no card line in twice', r.totalPulled === 0 && r.cardLines === 0 && r.cardPaymentsSkipped === 0, JSON.stringify({ pulled: r.totalPulled, skipped: r.cardPaymentsSkipped }));
+// a card whose amounts arrive the other way round: its payment shows as a debit and its purchases as credits
+db = fresh();
+await call(status, { body: { action: 'lf-save', accounts: roles } });
+LF.tx[102] = [{ id: 'r1', amount: 13.26, currency: 'GBP', date: '2026-11-27', description: 'SUNRISE LONDON' }, { id: 'r2', amount: -200, currency: 'GBP', date: '2026-11-27', description: 'PAYMENT RECEIVED - THANK YOU' }, { id: 'r3', amount: 8, currency: 'GBP', date: '2026-11-28', description: 'BAKERY' }];
+r = await call(pull);
+check('a card whose amounts are the other way round is turned round', db.ob_connections[0].accounts.find((a) => a.uid === '102').reverse_amounts === true && db.ob_transactions.find((t) => t.provider_transaction_id === 'lf:r1').amount === -13.26 && r.cardPaymentsSkipped === 1, JSON.stringify(db.ob_transactions.filter((t) => String(t.provider_transaction_id).startsWith('lf:r')).map((t) => [t.provider_transaction_id, t.amount])));
 
 // 10. plan: confirm then start again puts everything back
 db = fresh();

@@ -1,6 +1,7 @@
 import { createSupabase, verifyUser, monthIdFor, ensureMonthsThrough, dropAlreadyHeld } from './_enablebanking.js';
 import { parseStatementCsv } from './_statement.js';
 import { categoriseTransactions } from './_categorise.js';
+import { fileCardPayments, cardUidsFor } from './_lunchflow.js';
 
 // Imports a bank statement CSV (Lloyds Banking Group export: Lloyds, Halifax, Bank of Scotland) for the signed-in user:
 // parse → drop lines before the chosen cut-off or before the first budget
@@ -94,7 +95,7 @@ export default async function handler(req, res) {
     for (let i = 0; i < ids.length; i += 200) {
       const { data, error } = await sb
         .from('ob_transactions')
-        .select('id, description, amount, currency, transaction_date')
+        .select('id, description, amount, currency, transaction_date, account_id')
         .eq('user_id', userId)
         .in('provider_transaction_id', ids.slice(i, i + 200));
       if (error) throw error;
@@ -140,10 +141,12 @@ async function matchRemaining(sb, userId) {
   const mappedIds = new Set((mappedRows || []).map((m) => m.transaction_id));
   const { data: txs } = await sb
     .from('ob_transactions')
-    .select('id, description, amount, currency, transaction_date')
+    .select('id, description, amount, currency, transaction_date, account_id')
     .eq('user_id', userId)
     .order('transaction_date', { ascending: true });
-  const unmapped = (txs || []).filter((t) => !mappedIds.has(t.id) && monthIdFor(months || [], t.transaction_date));
+  // Money a card received is skipped, exactly as the daily pull does it.
+  const waiting = (txs || []).filter((t) => !mappedIds.has(t.id) && monthIdFor(months || [], t.transaction_date));
+  const unmapped = await fileCardPayments(sb, { userId, transactions: waiting, months: months || [], cardUids: await cardUidsFor(sb, userId) });
   const summary = { continued: true, toCategorise: unmapped.length, mapped: 0, autoConfirmed: 0, byRule: 0, ignored: 0, pending: 0, remaining: 0, warnings: [] };
   if (!unmapped.length) return summary;
   const { data: items } = await sb.from('budget_items').select('id, name, category_id').eq('is_active', true);

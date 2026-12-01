@@ -105,7 +105,7 @@ export const PLAN_SCHEMA = {
     },
     watch_list: { type: 'array', items: { type: 'string' }, description: 'Short bullets: something worth knowing, each with what to do about it in the app (set or change a target, update an expected amount, tag a payment to a goal, retire a line, check a bank line) or "nothing to do". No questions the household would have to look something up to answer.' },
     spending_money: { type: 'number', description: 'Cash to keep in the current account for day-to-day spending for the rest of this budget month, after every recommended move. Never 0.' },
-    spending_money_basis: { type: 'string', description: 'One sentence: how spending_money was set (household guide, recent months, targets) and what it covers.' },
+    spending_money_basis: { type: 'string', description: 'One or two sentences: how spending_money was worked out from spending_allowance_guide (the base, the share of what is free, what has already been spent) and what it covers.' },
     expected_on_cards: { type: 'number', description: 'Day-to-day and one-off spending this month that cash will not cover once the plan\'s moves are made, so it will go on the cards. 0 if cash covers everything.' },
     expected_on_cards_note: { type: 'string', description: 'One sentence: which card should take it (never a promo card), what it costs in interest roughly, and when it gets paid back.' },
     left_after_plan: { type: 'number', description: 'Cash not given a job after every move, the one-offs and spending_money. 0 when the month is tight (the gap is then in expected_on_cards); never negative.' },
@@ -132,16 +132,16 @@ export function estimateMinimum(d) {
   return { amount: money(Math.min(bal, amt)), basis: basis + ' (estimate; the statement figure wins)' };
 }
 
-// Spending money for a month. "free" is income less fixed outgoings less one-offs. The base is kept whatever happens;
-// above it a shrinking share is spending money and the rest goes to cards, savings and goals. The bands are a
-// starting choice (1 Dec 2026), to be tuned with the household.
+// Spending money for a month. "free" is income less fixed outgoings, one-offs and the month's committed instalments.
+// The base (the household's day-to-day targets added up) is kept whatever happens; above it a shrinking share is
+// spending money and the rest goes to cards and savings. Base and bands agreed with Jarryd, 1 Dec 2026.
 export const ALLOWANCE = { startingBase: 1200, bands: [{ width: 1000, share: 0.3 }, { width: 1000, share: 0.2 }, { width: Infinity, share: 0.1 }] };
 export function spendingAllowance(free, base = ALLOWANCE.startingBase) {
   const f = money(free);
   let extra = 0, left = Math.max(0, f - base);
   for (const b of ALLOWANCE.bands) { const part = Math.min(left, b.width); extra += part * b.share; left -= part; if (left <= 0) break; }
   const allowance = money(base + extra);
-  return { free_after_one_offs: f, base, allowance_for_month: allowance, for_cards_savings_and_goals: money(Math.max(0, f - allowance)), ...(f < base ? { short_of_base_by: money(base - f) } : {}) };
+  return { free_after_one_offs_and_commitments: f, base, allowance_for_month: allowance, for_cards_and_savings: money(Math.max(0, f - allowance)), ...(f < base ? { short_of_base_by: money(base - f) } : {}) };
 }
 
 // Budget months run payday to payday. Payday is the 25th, or the Friday before when the 25th is a weekend.
@@ -217,8 +217,8 @@ export async function gatherPlanInput(sb, monthId) {
     sb.from('budget_months').select('id, month_label, month_date, start_date').order('month_date', { ascending: true }),
     sb.from('budget_categories').select('id, name, sort_order').order('sort_order'),
     sb.from('budget_items').select('id, name, category_id, budget_amount, sort_order, is_active, is_essential').eq('is_active', true).order('sort_order'),
-    sb.from('budget_goals').select('id, name, target_amount, current_amount, target_date, priority, is_active, goal_type').order('sort_order'),
-    sb.from('budget_debts').select('id, name, balance, apr, min_payment, is_active, promo_balance, promo_apr, promo_end, statement_day, pay_by_day, bank_match, updated_at').eq('is_active', true).order('sort_order'),
+    sb.from('budget_goals').select('id, name, target_amount, current_amount, target_date, priority, is_active, goal_type, pay_by').order('sort_order'),
+    sb.from('budget_debts').select('id, name, balance, apr, min_payment, is_active, promo_balance, promo_apr, promo_end, statement_day, pay_by_day, bank_match, updated_at, ob_account_uid').eq('is_active', true).order('sort_order'),
     sb.from('savings_snapshots').select('as_of, balance').order('as_of', { ascending: false }).limit(1),
     sb.from('plan_household_notes').select('notes').eq('id', 1).maybeSingle(),
     sb.from('ob_connections').select('accounts, last_pull_at').eq('status', 'connected'),
@@ -242,9 +242,9 @@ export async function gatherPlanInput(sb, monthId) {
     sb.from('ob_transaction_mappings').select('month_id, confirmed, ignored').in('month_id', monthIds),
     sb.from('month_oneoffs').select('id, month_id, description, amount, goal_id, paid').in('month_id', monthIds),
     // last bank payment per line before the plan month, for when each direct debit is due
-    sb.from('ob_transaction_mappings').select('item_id, month_id, ob_transactions(transaction_date, amount, description)').eq('confirmed', true).eq('ignored', false).not('item_id', 'is', null),
+    sb.from('ob_transaction_mappings').select('item_id, month_id, ob_transactions(transaction_date, amount, description, account_id)').eq('confirmed', true).eq('ignored', false).not('item_id', 'is', null),
     sb.from('debt_payments').select('debt_id, month_id, paid_on, amount, note').eq('month_id', Number(monthId)),
-    sb.from('ob_transaction_mappings').select('oneoff_id, ob_transactions(amount)').eq('confirmed', true).eq('ignored', false).not('oneoff_id', 'is', null),
+    sb.from('ob_transaction_mappings').select('oneoff_id, ob_transactions(amount, account_id)').eq('confirmed', true).eq('ignored', false).not('oneoff_id', 'is', null),
     priorMonth
       ? sb.from('month_plans').select('status, plan, confirmed_at').eq('month_id', priorMonth.id).maybeSingle()
       : Promise.resolve({ data: null }),
@@ -258,6 +258,34 @@ export async function gatherPlanInput(sb, monthId) {
     sb.from('debt_payments').select('debt_id, month_id, paid_on, amount').in('month_id', scoreIds),
     sb.from('month_adhoc_income').select('month_id, amount').in('month_id', scoreIds),
   ]);
+  // Purchases on the cards in the bank feed are filed on budget lines like any other spending. These say which bank
+  // lines came from a card, so the plan can tell what left the current account from what went on a card. A payment
+  // to a card is not spending (it is debt coming down), so nothing is counted twice.
+  const cardAccounts = new Map(); // feed account id -> debt id (null when the account is not linked to a card)
+  for (const r of feedRows || []) for (const a of r.accounts || []) if (a.role === 'card' || a.cash_account_type === 'CARD') cardAccounts.set(String(a.uid), a.debt_id != null ? Number(a.debt_id) : null);
+  for (const d of debts || []) if (d.ob_account_uid != null && cardAccounts.has(String(d.ob_account_uid))) cardAccounts.set(String(d.ob_account_uid), d.id);
+  const onCard = (t) => !!t && t.account_id != null && cardAccounts.has(String(t.account_id));
+  const spendOf = (t) => { const a = parseFloat(t?.amount) || 0; return a < 0 ? Math.abs(a) : -Math.abs(a); }; // a refund comes off
+  const cardOnLine = {}; // "month|line" -> purchases on cards filed on that line
+  const cardOnDebt = {}; // "month|debt" -> purchases on that card (lines and one-offs)
+  const oneoffOnCard = {}; // one-off id -> paid on a card
+  let cardLinesFrom = null;
+  const addCard = (monthId, t) => {
+    const debtId = cardAccounts.get(String(t.account_id));
+    if (debtId != null) cardOnDebt[monthId + '|' + debtId] = (cardOnDebt[monthId + '|' + debtId] || 0) + spendOf(t);
+    if (t.transaction_date && (!cardLinesFrom || t.transaction_date < cardLinesFrom)) cardLinesFrom = t.transaction_date;
+  };
+  for (const r of paidRows || []) {
+    const t = r.ob_transactions; if (!onCard(t)) continue;
+    cardOnLine[r.month_id + '|' + r.item_id] = (cardOnLine[r.month_id + '|' + r.item_id] || 0) + spendOf(t);
+    addCard(r.month_id, t);
+  }
+  for (const r of oneoffPays || []) {
+    const t = r.ob_transactions; if (!onCard(t)) continue;
+    oneoffOnCard[r.oneoff_id] = (oneoffOnCard[r.oneoff_id] || 0) + Math.abs(parseFloat(t.amount) || 0);
+    const o = (oneoffs || []).find((x) => x.id === r.oneoff_id);
+    if (o) addCard(o.month_id, t);
+  }
 
   // A direct debit's due date in the plan month: the calendar day it last went out, placed inside the month.
   const planStart = planMonth.start_date || planMonth.month_date;
@@ -283,8 +311,12 @@ export async function gatherPlanInput(sb, monthId) {
     const adhoc = money(adhocRows.reduce((s, a) => s + (parseFloat(a.amount) || 0), 0));
     const received = money(got('income') + adhoc);
     const stillIn = income.map((l) => ({ line: l.name, expected: money(Math.max(0, (l.budget || 0) - (l.actual || 0))) })).filter((x) => x.expected > 0);
+    const card = (k) => money(lines.filter((l) => kindOf(l.category) === k).reduce((s, l) => s + (l.on_cards || 0), 0));
     const oneoffsPaid = money(oneOffRows.filter((o) => oneoffFromIncome(o)).reduce((s, o) => s + oneoffPaidSoFar(o), 0));
-    const out = { direct_debits_paid: got('fixed'), card_payments_and_savings_moved: got('commit'), day_to_day_spent: got('variable'), one_offs_paid: oneoffsPaid };
+    const oneoffsCard = money(oneOffRows.filter((o) => oneoffFromIncome(o)).reduce((s, o) => s + Math.min(oneoffPaidSoFar(o), oneoffOnCard[o.id] || 0), 0));
+    // From the current account only: anything bought on a card has not left the account yet.
+    const out = { direct_debits_paid: money(got('fixed') - card('fixed')), card_payments_and_savings_moved: got('commit'), day_to_day_spent: money(got('variable') - card('variable')), one_offs_paid: money(oneoffsPaid - oneoffsCard) };
+    const onCards = { day_to_day: card('variable'), bills: card('fixed'), one_offs: oneoffsCard };
     const fixedStill = [...dueLater.map((x) => ({ line: x.line, amount: x.expected, due: x.due })), ...fixedReview.filter((x) => x.status === 'missing').map((x) => ({ line: x.line, amount: x.expected, due: x.usually_due || 'overdue' }))];
     const oneoffsStill = oneOffRows.filter((o) => !o.paid && oneoffFromIncome(o)).map((o) => ({ description: o.description, amount: money(oneoffCost(o) - oneoffPaidSoFar(o)) })).filter((x) => x.amount > 0);
     return {
@@ -295,6 +327,7 @@ export async function gatherPlanInput(sb, monthId) {
       income_received: received,
       income_still_expected: stillIn,
       gone_out_so_far: out,
+      put_on_cards_so_far: { ...onCards, total: money(onCards.day_to_day + onCards.bills + onCards.one_offs) },
       cash_left_from_this_months_money: money(received - out.direct_debits_paid - out.card_payments_and_savings_moved - out.day_to_day_spent - out.one_offs_paid),
       direct_debits_still_to_go: { total: money(fixedStill.reduce((s, x) => s + (x.amount || 0), 0)), lines: fixedStill },
       one_offs_still_to_pay_from_income: { total: money(oneoffsStill.reduce((s, x) => s + x.amount, 0)), items: oneoffsStill },
@@ -323,7 +356,8 @@ export async function gatherPlanInput(sb, monthId) {
       const isCommit = /saving|debt/i.test(catName(it.category_id));
       const budget = money(ov ? ov.budget_amount : isCommit ? 0 : it.budget_amount); // Savings & debt lines are set by the plan
       const actual = ac ? money(ac.actual_amount) : null;
-      return { item_id: it.id, name: it.name, category: catName(it.category_id), budget, actual, variance: actual === null ? null : money(budget - actual) };
+      const oc = money(cardOnLine[m.id + '|' + it.id]);
+      return { item_id: it.id, name: it.name, category: catName(it.category_id), budget, actual, ...(oc ? { on_cards: oc } : {}), variance: actual === null ? null : money(budget - actual) };
     });
     const sum = (arr, k) => money(arr.reduce((s, l) => s + (l[k] || 0), 0));
     const income = lines.filter((l) => l.category === 'Income');
@@ -357,7 +391,7 @@ export async function gatherPlanInput(sb, monthId) {
     const available = money(sumK('income', (l) => l.budget) + adhocRows.reduce((s, a) => s + (parseFloat(a.amount) || 0), 0) - sumK('fixed', (l) => l.budget) - sumK('commit', (l) => l.budget) - oneOffRows.filter((o) => oneoffFromIncome(o)).reduce((s, o) => s + oneoffCost(o), 0));
     return {
       label: m.month_label,
-      money_model: { fixed_expected: sumK('fixed', (l) => l.budget), fixed_paid: sumK('fixed', (l) => l.actual), savings_and_debt_planned: sumK('commit', (l) => l.budget), savings_and_debt_moved: sumK('commit', (l) => l.actual), available_for_day_to_day: available, day_to_day_spent: sumK('variable', (l) => l.actual), left: money(available - sumK('variable', (l) => l.actual)) },
+      money_model: { fixed_expected: sumK('fixed', (l) => l.budget), fixed_paid: sumK('fixed', (l) => l.actual), savings_and_debt_planned: sumK('commit', (l) => l.budget), savings_and_debt_moved: sumK('commit', (l) => l.actual), available_for_day_to_day: available, day_to_day_spent: sumK('variable', (l) => l.actual), day_to_day_on_cards: sumK('variable', (l) => l.on_cards), left: money(available - sumK('variable', (l) => l.actual)) },
       fixed_lines_to_check: fixedReview,
       ...(m === planMonth ? { fixed_due_later: dueLater } : {}),
       start_date: startIso,
@@ -417,7 +451,7 @@ export async function gatherPlanInput(sb, monthId) {
   const cardLineIds = new Set((items || []).filter((i) => /credit card/i.test(i.name)).map((i) => i.id));
   // Every payment to a card, any month: bank lines filed on Credit Card Payments that name the card, plus typed ones.
   const cardPayments = (d) => [
-    ...(d.bank_match ? (paidRows || []).filter((r) => cardLineIds.has(r.item_id) && parseFloat(r.ob_transactions?.amount) < 0 && (r.ob_transactions?.description || '').toUpperCase().includes(d.bank_match.toUpperCase())).map((r) => ({ month_id: r.month_id, date: r.ob_transactions.transaction_date, amount: money(Math.abs(parseFloat(r.ob_transactions.amount))) })) : []),
+    ...(d.bank_match ? (paidRows || []).filter((r) => cardLineIds.has(r.item_id) && !onCard(r.ob_transactions) && parseFloat(r.ob_transactions?.amount) < 0 && (r.ob_transactions?.description || '').toUpperCase().includes(d.bank_match.toUpperCase())).map((r) => ({ month_id: r.month_id, date: r.ob_transactions.transaction_date, amount: money(Math.abs(parseFloat(r.ob_transactions.amount))) })) : []),
     ...(allOtherPays || []).filter((x) => x.debt_id === d.id).map((x) => ({ month_id: x.month_id, date: x.paid_on, amount: money(x.amount) })),
   ];
   const dayGap = (a, b) => Math.round(Math.abs(Date.parse(a + 'T00:00:00Z') - Date.parse(b + 'T00:00:00Z')) / 864e5);
@@ -456,18 +490,25 @@ export async function gatherPlanInput(sb, monthId) {
     const cards = (debts || []).map((d) => {
       const asked = plan ? (plan.debt || []).find((x) => x.debt_id === d.id) : null;
       const spend = cardSpending(d, startIso, endIso, inProgress);
-      return { name: d.name, plan_asked: asked ? money(asked.pay) : null, paid: money(cardPayments(d).filter((p) => p.month_id === m.id).reduce((t, p) => t + p.amount, 0)), spending: spend };
+      // Purchases filed line by line from the feed when the card has any this month; otherwise the estimate from its balance.
+      const filed = cardOnDebt[m.id + '|' + d.id] !== undefined ? money(cardOnDebt[m.id + '|' + d.id]) : null;
+      return { name: d.name, plan_asked: asked ? money(asked.pay) : null, paid: money(cardPayments(d).filter((p) => p.month_id === m.id).reduce((t, p) => t + p.amount, 0)), ...(filed !== null ? { purchases_filed: filed, balance_check: spend } : { spending: spend }) };
     });
-    const known = cards.filter((c) => c.spending);
-    const onCards = known.length ? money(known.reduce((t, c) => t + c.spending.new_spending_estimate, 0)) : null;
+    const filedCards = cards.filter((c) => c.purchases_filed !== undefined);
+    const guessed = cards.filter((c) => c.spending);
+    const blind = cards.filter((c) => c.purchases_filed === undefined && !c.spending);
+    const guessedTotal = money(guessed.reduce((t, c) => t + c.spending.new_spending_estimate, 0));
+    const onCards = filedCards.length || guessed.length ? money(filedCards.reduce((t, c) => t + c.purchases_filed, 0) + guessedTotal) : null;
+    const cardVar = money((items || []).filter((it) => kindOfItem(it) === 'variable').reduce((t, it) => t + (cardOnLine[m.id + '|' + it.id] || 0), 0));
     const disposable = money(income - fixed);
-    const spentTotal = money(dayToDay + (onCards || 0));
+    // dayToDay already holds the card purchases filed on lines; only the estimates for the other cards go on top.
+    const spentTotal = money(dayToDay + guessedTotal);
     return {
       month: m.month_label, ...(inProgress ? { in_progress: true, note: 'figures so far, not a full month' } : {}),
       income, fixed_outgoings: fixed, disposable,
-      day_to_day_from_current_account: dayToDay,
-      spent_on_cards_estimate: onCards,
-      spent_on_cards_note: onCards === null ? 'unknown: no dated card balances for this month' : known.length < cards.length ? 'covers ' + known.map((c) => c.name).join(', ') + ' only' : 'all cards, between the balance dates shown',
+      day_to_day_from_current_account: money(dayToDay - cardVar),
+      spent_on_cards: onCards,
+      spent_on_cards_note: onCards === null ? 'unknown: no card purchases filed and no dated balances for this month' : [filedCards.length ? 'filed line by line: ' + filedCards.map((c) => c.name).join(', ') : '', guessed.length ? 'estimated from the balance: ' + guessed.map((c) => c.name).join(', ') : '', blind.length ? 'unknown: ' + blind.map((c) => c.name).join(', ') : ''].filter(Boolean).join('; '),
       day_to_day_total: spentTotal,
       share_of_disposable_spent_percent: disposable > 0 && !inProgress ? Math.round((spentTotal / disposable) * 100) : null,
       paid_to_cards: toCards,
@@ -504,20 +545,37 @@ export async function gatherPlanInput(sb, monthId) {
     const pm = planView;
     const incomeExpected = money(pm.lines.filter((l) => l.category === 'Income').reduce((t, l) => t + ((l.actual || 0) > 0 ? l.actual : l.budget), 0) + pm.adhoc_income.reduce((t, a) => t + a.amount, 0));
     const fixedExpected = pm.money_model.fixed_expected;
-    // One-offs the household entered; instalments a confirmed plan created are left out, so the figure is the same
-    // before and after confirming.
+    // One-offs the household entered; instalments a confirmed plan created are left out (they are the commitments
+    // below), so the figure is the same before and after confirming.
     const oneOffs = money((oneoffs || []).filter((o) => o.month_id === planMonth.id && oneoffFromIncome(o) && !/^Payment towards .* \(from the plan\)$/.test(o.description || '')).reduce((t, o) => t + oneoffCost(o), 0));
-    const targets = money((items || []).filter((it) => kindOfItem(it) === 'variable').reduce((t, it) => t + money(it.budget_amount), 0));
+    // This month's share of each paying-off goal, worked from what was owed when the month began, so it does not
+    // move as the instalment is paid. They come off before the scale: their dates are fixed.
+    const commitments = (goals || []).filter((g) => g.is_active !== false && g.goal_type === 'spend' && g.target_date).map((g) => {
+      const paidThisMonth = money((oneoffs || []).filter((o) => o.month_id === planMonth.id && o.goal_id === g.id).reduce((t, o) => t + oneoffPaidSoFar(o), 0));
+      const gap = money(Math.max(0, money(g.target_amount) - money(g.current_amount)) + paidThisMonth);
+      const ms = fundingMonths(planMonth.month_date, g.target_date, payRules);
+      const share = ms.length ? money(gap / ms.length) : gap;
+      return share > 0 ? { goal_id: g.id, name: g.name, this_month: share, pay_by: g.pay_by === 'card' ? 'can go on a card' : 'cash only' } : null;
+    }).filter(Boolean);
+    const committed = money(commitments.reduce((t, c) => t + c.this_month, 0));
+    const cashOnly = money(commitments.filter((c) => c.pay_by === 'cash only').reduce((t, c) => t + c.this_month, 0));
+    // The base is the household's own day-to-day targets for the month, added up.
+    const variableIds = new Set((items || []).filter((it) => kindOfItem(it) === 'variable').map((it) => it.id));
+    const targets = money(pm.lines.filter((l) => variableIds.has(l.item_id)).reduce((t, l) => t + l.budget, 0));
+    const base = targets > 0 ? Math.round(targets / 10) * 10 : ALLOWANCE.startingBase;
     const closedTotals = scorecard.filter((r) => !r.in_progress && r.day_to_day_total > 0).map((r) => r.day_to_day_total).sort((a, b) => a - b);
-    const learned = closedTotals.length >= 3;
-    const fromTargets = Math.round(targets / 50) * 50 > ALLOWANCE.startingBase;
-    const base = learned ? Math.round(median(closedTotals.slice(0, 3)) / 50) * 50 : fromTargets ? Math.round(targets / 50) * 50 : ALLOWANCE.startingBase;
-    return { income_expected: incomeExpected, fixed_expected: fixedExpected, disposable: money(incomeExpected - fixedExpected), one_offs_from_income: oneOffs, ...spendingAllowance(incomeExpected - fixedExpected - oneOffs, base),
-      base_basis: learned ? 'the middle of the three lowest-spending months on record' : (fromTargets ? 'the day-to-day targets on the budget lines added up (' + targets + ')' : 'a starting figure of about ' + ALLOWANCE.startingBase + ' a month') + ', until three ordinary months of history exist',
+    const spent = pm.money_model.day_to_day_spent;
+    const scale = spendingAllowance(incomeExpected - fixedExpected - oneOffs - committed, base);
+    return { income_expected: incomeExpected, fixed_expected: fixedExpected, disposable: money(incomeExpected - fixedExpected), one_offs_from_income: oneOffs,
+      commitments_this_month: { total: committed, cash_only: cashOnly, can_go_on_a_card: money(committed - cashOnly), items: commitments },
+      ...scale,
+      base_basis: targets > 0 ? 'the day-to-day targets on the budget lines for this month, added up (' + targets + ')' : 'no day-to-day targets are set, so a starting figure of ' + ALLOWANCE.startingBase,
+      ...(closedTotals.length >= 3 ? { history_check: { typical_of_the_three_cheapest_months: Math.round(median(closedTotals.slice(0, 3))), months_on_record: closedTotals.length } } : {}),
       scale: ALLOWANCE.bands.map((b, i) => Math.round(b.share * 100) + '% of ' + (b.width === Infinity ? 'anything beyond that' : (i ? 'the next ' : 'the first ') + b.width + ' above the base')).join(', '),
-      spent_so_far_from_current_account: pm.money_model.day_to_day_spent };
+      spent_so_far: spent, of_which_on_cards: pm.money_model.day_to_day_on_cards,
+      left_of_allowance: money(Math.max(0, scale.allowance_for_month - spent)),
+      ...(spent > scale.allowance_for_month ? { over_allowance_by: money(spent - scale.allowance_for_month) } : {}) };
   })();
-  allowanceGuide.left_of_allowance = money(Math.max(0, allowanceGuide.allowance_for_month - allowanceGuide.spent_so_far_from_current_account));
 
   return {
     today: new Date().toISOString().slice(0, 10),
@@ -545,9 +603,10 @@ export async function gatherPlanInput(sb, monthId) {
     scorecard,
     lines_to_look_at: linesToLookAt,
     spending_allowance_guide: allowanceGuide,
+    card_purchases: { itemised_from: cardLinesFrom, cards_in_the_feed: (debts || []).filter((d) => d.ob_account_uid != null && cardAccounts.has(String(d.ob_account_uid))).map((d) => d.name), cards_not_in_the_feed: (debts || []).filter((d) => !(d.ob_account_uid != null && cardAccounts.has(String(d.ob_account_uid)))).map((d) => d.name) },
     goals: (goals || [])
       .filter((g) => g.is_active !== false)
-      .map((g) => ({ goal_id: g.id, name: g.name, kind: g.goal_type === 'spend' ? 'paying off' : 'saving up', priority: PRIORITY[g.priority] || 'Should', target: /emergency/i.test(g.name) && tier ? money(tier * essentials.monthly_essentials) : money(g.target_amount), [g.goal_type === 'spend' ? 'paid_so_far' : 'saved_so_far']: money(g.current_amount), target_date: g.target_date,
+      .map((g) => ({ goal_id: g.id, name: g.name, kind: g.goal_type === 'spend' ? 'paying off' : 'saving up', priority: PRIORITY[g.priority] || 'Should', target: /emergency/i.test(g.name) && tier ? money(tier * essentials.monthly_essentials) : money(g.target_amount), [g.goal_type === 'spend' ? 'paid_so_far' : 'saved_so_far']: money(g.current_amount), target_date: g.target_date, ...(g.goal_type === 'spend' ? { pay_by: g.pay_by === 'card' ? 'can go on a card' : 'cash only' } : {}),
         // For a paying-off goal: the budget months (paydays) that can still fund it, and the even split across them.
         ...(g.goal_type === 'spend' && g.target_date ? (() => { const ms = fundingMonths(planMonth.month_date, g.target_date, payRules); const gap = Math.max(0, money(g.target_amount) - money(g.current_amount)); return { budget_months_that_can_fund_it: ms, even_split_per_month: ms.length ? money(gap / ms.length) : gap }; })() : {}) })),
     pay_runs: payRules.map((pr) => ({ pay: pr.line, when: pr.rule.type === 'last_working_day' ? 'last working day of the month' : 'the ' + pr.rule.day + 'th, or the working day before at a weekend or bank holiday' })),
@@ -555,7 +614,7 @@ export async function gatherPlanInput(sb, monthId) {
       // Card payments already made in the plan month: from the current account (Credit Card Payments lines whose
       // description contains bank_match) and from other accounts (typed in the Plan tab).
       const ccIds = new Set((items || []).filter((i) => /credit card/i.test(i.name)).map((i) => i.id));
-      const fromBank = d.bank_match ? (paidRows || []).filter((r) => r.month_id === planMonth.id && ccIds.has(r.item_id) && parseFloat(r.ob_transactions?.amount) < 0 && (r.ob_transactions?.description || '').toUpperCase().includes(d.bank_match.toUpperCase())).map((r) => ({ date: r.ob_transactions.transaction_date, amount: money(Math.abs(parseFloat(r.ob_transactions.amount))), from: 'current account' })) : [];
+      const fromBank = d.bank_match ? (paidRows || []).filter((r) => r.month_id === planMonth.id && ccIds.has(r.item_id) && !onCard(r.ob_transactions) && parseFloat(r.ob_transactions?.amount) < 0 && (r.ob_transactions?.description || '').toUpperCase().includes(d.bank_match.toUpperCase())).map((r) => ({ date: r.ob_transactions.transaction_date, amount: money(Math.abs(parseFloat(r.ob_transactions.amount))), from: 'current account' })) : [];
       const fromOther = (otherPays || []).filter((x) => x.debt_id === d.id).map((x) => ({ date: x.paid_on, amount: money(x.amount), from: 'another account' + (x.note ? ' (' + x.note + ')' : '') }));
       const paidList = [...fromBank, ...fromOther].sort((a, b) => (a.date < b.date ? -1 : 1));
       const balance = money(d.balance);
@@ -569,6 +628,8 @@ export async function gatherPlanInput(sb, monthId) {
         full_rate_balance: money(balance - promo),
         promo: promo > 0 ? { balance: promo, apr_percent: d.promo_apr === null ? null : Number(d.promo_apr), ends: d.promo_end, months_left: monthsLeft, monthly_to_clear_in_time: monthsLeft === null ? null : money(promo / Math.max(monthsLeft, 1)) } : null,
         statement_day: d.statement_day, pay_by_day: d.pay_by_day,
+        // Purchases on this card filed line by line from the bank feed this month (null: the card is not in the feed).
+        ...(() => { const linked = d.ob_account_uid != null && cardAccounts.has(String(d.ob_account_uid)); return { purchases_itemised: linked, purchases_filed_this_month: linked ? money(cardOnDebt[planMonth.id + '|' + d.id]) : null }; })(),
         balance_as_of: d.updated_at ? String(d.updated_at).slice(0, 10) : null,
         paid_this_month: { from_current_account: money(fromBank.reduce((s, x) => s + x.amount, 0)), from_other_accounts: money(fromOther.reduce((s, x) => s + x.amount, 0)), payments: paidList },
       };
@@ -592,7 +653,7 @@ How their budget works:
 - Recommendations must be things the household can actually do this month: how much to pay each card and when, how much to move to or from savings, spending targets, and the timing of payments within the month. Recommend card payments above the minimums: the household wants a recommendation, not the floor.
 - Card strategy (explain it in card_strategy): on payday, once the direct debits due before the next payday and this month's committed payments are covered and a small buffer is kept, send as much as possible to the card balances charged at the highest APR, then put day-to-day spending on the lowest-rate card that holds no promo balance. Interest is charged on the daily balance, so cash sitting in the current account while a card charges 24 to 33% costs money: paying the card down first and spending on it again lowers the average balance and the interest, even though the card balance climbs back during the month. Respect the limits: never spend on a card holding a promo balance (UK payments clear the highest-rate part first, so new spending there soaks up payments and the promo balance is left to revert at the end); keep enough cash for the direct debits; a card carrying a balance has no interest-free period on new spending, so this only pays because the spending would happen anyway. Say roughly what it saves.
 - The household reads this plan in the app and cannot reply to you: there is no conversation, so never ask them anything. Do not ask questions the household would have to look something up to answer. Everything in watch_list should lead to something they can do in the app, or be plainly "nothing to do". Variable lines move month to month by nature (some are part-fixed: a class, an instalment plan, a cleaner); a Variable line being different from last month is not a watch-list item unless it is far outside its usual range.
-- Balance, not debt at all costs. Work on every front at once: commitments paid on time, cards coming down, a little saved when possible, and enough cash left to live on. Always keep "spending_money" in the current account for the rest of the month: use the household's guide in household_notes if there is one, otherwise recent months' day-to-day spending (leaving out one-offs and exceptional months), and adjust it when a target or the data says otherwise. Do not plan for a month's spending to go on the cards. Some interest is an acceptable price for a workable month: say roughly what it costs. If cash will not stretch to everything, the gap is "expected_on_cards" (say which card takes it, never a promo card), and road_ahead should show it shrinking month by month as commitments finish and the cards come down. left_after_plan is the cash left with no job; it is never negative.
+- Balance, not debt at all costs. Work on every front at once: commitments paid on time, cards coming down, a little saved when possible, and enough cash left to live on. Always keep "spending_money" in the current account for the rest of the month: it is "left_of_allowance" from spending_allowance_guide (explained below), moved only for a reason you state. Do not plan for a month's spending to go on the cards. Some interest is an acceptable price for a workable month: say roughly what it costs. If cash will not stretch to everything, the gap is "expected_on_cards" (say which card takes it, never a promo card), and road_ahead should show it shrinking month by month as commitments finish and the cards come down. left_after_plan is the cash left with no job; it is never negative.
 - If the month does not balance once commitments are paid, say plainly how the gap is covered, following household_notes (for example, which card takes the spending; never a card holding a promo balance), and show in road_ahead how it is paid back. A shortfall is not an error to flag; it is part of the plan.
 - Fill road_ahead month by month for the next 4 to 6 months: when each card clears, when each commitment is done, any known income events from household_notes, and how the monthly amount to savings grows. Say where it rests on assumptions (variable pay, card spending staying flat).
 - Income can vary month to month: plan on confirmed credits; where pay has not landed yet, plan on the budgeted figure and say so.
@@ -601,10 +662,10 @@ How their budget works:
 - Card minimums: "min_payment_basis" says whether a minimum came from the statement or is an estimate from the issuer's rule; "monthly_interest_now" is what each card costs in interest this month at its current balance.
 - Budget months run payday to payday: Charlie is paid on the 25th and Jarryd on the last working day of the month, so a month's income lands in its first week. Most direct debits also go out in that week.
 - Savings & debt lines show 0 until a plan is confirmed for the month: YOUR debt payments and saving-up allocations become those lines. Do not read a 0 there as "nothing planned by the household".
-- Categories: Income; Fixed (direct debits: the budget figure is the EXPECTED amount, so the questions are "did it go out?" and "has it changed?", never over/under); Variable (day-to-day spend: a budget figure is an optional target, 0 means no target yet, and the real limit is money_model.available_for_day_to_day); Savings & debt (planned transfers: "Goals Funding" is the pot split across the goals, "Credit Card Payments" is money sent to the cards; the cards' own spending is not on this statement). Treat "fixed_lines_to_check" as questions for the household: a missing one may have been cancelled, a changed one may need its expected amount updated. "fixed_due_later" lists direct debits not yet due this month, with the date each usually goes out: they are expected, not missing; plan on them.
+- Categories: Income; Fixed (direct debits: the budget figure is the EXPECTED amount, so the questions are "did it go out?" and "has it changed?", never over/under); Variable (day-to-day spend: a budget figure is an optional target, 0 means no target yet, and the real limit is money_model.available_for_day_to_day); Savings & debt (planned transfers: "Goals Funding" is the pot split across the goals, "Credit Card Payments" is money sent to the cards. A purchase made on a card that is in the bank feed is filed on the same line as a purchase from the current account, so a line's "actual" is everything spent on it however it was paid, and "on_cards" is the part of it that went on a card. A payment to a card is not spending, it is debt coming down, so nothing is counted twice). Treat "fixed_lines_to_check" as questions for the household: a missing one may have been cancelled, a changed one may need its expected amount updated. "fixed_due_later" lists direct debits not yet due this month, with the date each usually goes out: they are expected, not missing; plan on them.
 - Keep the budget honest: it is only useful if its figures match reality, so challenge them every month using "line_history". Propose a "from_now_on" change when a target has been wrong for two of the last three months, or its average differs from the target by more than 10% and £20; propose a target for a line with steady spending and none set; drop or lower a target nobody comes near. Leave out an obvious one-off month (say which) when judging, and use "this_month" for a one-off that is known now. Ignore lines under £20 a month. With only one or two months of history, say the figure is provisional. Fixed lines: a changed direct debit is a "from_now_on" change to its expected amount.
 - "Goals Funding" is net: money sent to savings minus money brought back in the month. Bringing money back to pay for a goal (holiday balance, renovation) is not overspending; the goal's saved figure drops instead. The Emergency Fund goal is the un-earmarked part of the savings balance.
-- Paying-off goals have a date and take no grade: they are commitments, scheduled as (total cost − paid) spread over the months left, and they come before any saving-up goal.
+- Paying-off goals have a date and take no grade: they are commitments, scheduled as (total cost − paid) spread over the months left, and they come before any saving-up goal. Each says "pay_by". "cash only" (a builder, a bank transfer) must leave the current account: cover it straight after the direct debits and the card minimums, before spending money, and never leave it short; never plan cash drawn on a credit card. "can go on a card" is paid from the current account whenever the cash is there; only when the month cannot cover everything may it go on a card, rather than leaving a cash-only commitment or a direct debit short: name the card (lowest rate, no promo balance), say roughly what it costs a month in interest, and show it paid back in road_ahead. Putting a card-payable commitment on a card just to send the cash to another card only helps when the card it goes on charges less than the one being paid: say the saving in pounds, and do not suggest it when it is a few pounds.
 - Saving-up goals carry a priority: Must, Should, Could, Nice to have. In a tight month, Must stays fully funded and lower grades are scaled back.
 - The emergency fund target is derived, not chosen: "emergency_cover" gives a month of essentials, how many months are covered, the current tier (3, then 6, then 12 months) and the resulting phase. Follow the phase: stabilise (high-rate debt and under 3 months: split spare money between the card and the cushion), cushion (under 3 months, no high-rate debt: the fund first), build (3 to 6 months: lower pressure, Should goals alongside), balanced (6+ months: Could and Nice-to-have goals get a look). Say which phase the household is in and what moves it to the next one.
 - Debts have a balance, an APR and a minimum payment. "full_rate_balance" is the part charged at the APR. "promo" is a balance transfer or 0% deal: its balance, rate, end date, months left and the monthly amount that clears it in time. Order of attack: (1) every minimum; (2) keep the month's spending money and the committed payments; (3) what is left for the cards goes to whichever balance costs the most first. A promo balance costs its promo rate until its end date and its card's full rate ("apr_percent") after that, so it does not jump the queue: do not pay a promo balance ahead of a card that already charges more than the promo will revert to. Each promo's monthly_to_clear_in_time is a target, not a commitment: meet it once the dearer balances are dealt with and the money is there; when it is not, say plainly how much will still be on the promo when it ends and what that will cost a month at the full rate, show it in road_ahead, and carry on. Never plan a payment to a cheaper balance while day-to-day spending is expected to go on a dearer card. UK card payments above the minimum go to the highest-rate part of a card first, so paying extra into a card that holds both clears its full-rate part before touching the promo. Never suggest spending on a card that holds a promo balance: new purchases there are charged at the full APR. Paying down high-APR debt beats funding Could / Nice to have goals; Must goals (emergency fund) still get something. Where statement_day and pay_by_day are given, say in the rationale when the payment should land (before pay_by_day). In the watch list, flag any promo that ends within 3 months.
@@ -612,9 +673,10 @@ How their budget works:
 - Two kinds of goal. "saving up": money stays in the single savings account (the Emergency Fund is simply its un-earmarked part); an allocation is a transfer to savings and sits inside the Goals Funding line. "paying off": a cost settled in instalments before its date (flights, accommodation, a builder); an allocation is a payment that leaves the account this month, on top of Goals Funding, and it reduces what is available for day-to-day. Keep the two apart in your arithmetic.
 - Goal urgency: the gap to fund is target minus saved (or total cost minus paid); spread it over the budget months that can still fund it ("budget_months_that_can_fund_it": each month that has at least one pay run landing before the due date, with the pay runs that do; "pay_runs" says when each salary lands, learned from the bank. In a final month where only one pay run lands before the bill, only that pay can fund it). Use "even_split_per_month" unless there is a reason to front-load, and say the reason. A goal due within two months that still has a gap is urgent whatever its grade. A goal already past its date with a gap needs a decision, not silent funding.
 - "savings" is the real savings account balance as last entered, with what the goals claim between them. Unallocated money is either a cash buffer (they want one) or spare to put against a goal or the card; if the goals claim more than the balance, say so in the watch list rather than planning on it.
-- "scorecard" is one row per budget month, oldest first, worked out by the app from the bank data (the last row is the month in progress, so far): income, fixed outgoings, disposable (income less fixed), day-to-day spending from the current account, an estimate of new spending on the cards where dated balances exist ("spent_on_cards_estimate"; null means unknown: say so, do not guess), the share of disposable that was spent, what each card was paid against what that month's plan asked for ("plan_asked"), and what went to savings and goals. Use it three ways. (a) In last_month, say what the last plan asked for and what actually happened, without judgement: nobody follows a plan to the letter, and a shortfall is information to plan around, not a failure. (b) Recalibrate: start from the balances as they are; if the household has paid the cards less than the plan asked for two months or more running, plan nearer what they really do and say what the difference costs, rather than repeating a figure they do not follow. (c) Learn their habits: quote a trend only when at least three ordinary months support it; December, and any month household_notes calls exceptional, is exceptional. When a pattern has held for three months or more and household_notes does not already say it, add one watch_list line starting "Add to your notes:" with the exact sentence to add (Write notes on the Plan tab), so the household decides whether it is a preference.
+- "scorecard" is one row per budget month, oldest first, worked out by the app from the bank data (the last row is the month in progress, so far): income, fixed outgoings, disposable (income less fixed), day-to-day spending from the current account, spending on the cards ("spent_on_cards": filed line by line where the bank feed has the card's purchases, otherwise estimated from dated balances; "spent_on_cards_note" says which; null means unknown: say so, do not guess), the share of disposable that was spent, what each card was paid against what that month's plan asked for ("plan_asked"), and what went to savings and goals. Use it three ways. (a) In last_month, say what the last plan asked for and what actually happened, without judgement: nobody follows a plan to the letter, and a shortfall is information to plan around, not a failure. (b) Recalibrate: start from the balances as they are; if the household has paid the cards less than the plan asked for two months or more running, plan nearer what they really do and say what the difference costs, rather than repeating a figure they do not follow. (c) Learn their habits: quote a trend only when at least three ordinary months support it; December, and any month household_notes calls exceptional, is exceptional. When a pattern has held for three months or more and household_notes does not already say it, add one watch_list line starting "Add to your notes:" with the exact sentence to add (Write notes on the Plan tab), so the household decides whether it is a preference.
 - "lines_to_look_at" is the app's list of day-to-day lines that have jumped, keep growing or swing a lot, each with the reason. These, and only these, are the day-to-day spending lines to raise in last_month.highlights and watch_list: at most three, biggest first, each with what it has cost and one practical thing to do. Every other Variable line is a plain over/under and gets no comment. To tighten spending, pick at most two lines a month, give each a specific figure through budget_changes ("this_month"), and next month say whether it held. If the list is empty, say nothing about day-to-day lines beyond the totals.
-- "spending_allowance_guide" is the app's working for this month's day-to-day money: a base the household needs in any month, plus a shrinking share of what is free above it, so a strong month leaves more to spend than a weak one while most of the extra goes to cards, savings and goals. It is on trial and is not the plan: keep setting spending_money as before (household_notes, the targets, recent months). In spending_money_basis add one sentence saying what the scale would give for the whole month ("allowance_for_month"), how much of that has already gone ("spent_so_far_from_current_account"), and what it would leave for cards, savings and goals before this month's goal instalments ("for_cards_savings_and_goals"), so the household can judge the scale against a real month. "short_of_base_by" means the month does not cover the base.
+- "spending_allowance_guide" sets this month's day-to-day money, as agreed with the household. Working: income expected, less fixed outgoings, less the one-offs they typed, less this month's committed instalments ("commitments_this_month") leaves "free_after_one_offs_and_commitments". The base is their own day-to-day targets added up and is kept in any month; above it they keep a shrinking share ("scale"), so a strong month leaves more to spend than a weak one while most of the extra goes to cards and savings. "allowance_for_month" is the whole month's day-to-day money however it is paid (current account or card); "spent_so_far" has already gone ("of_which_on_cards" on cards); "left_of_allowance" is what remains. Set spending_money to left_of_allowance and give the working in spending_money_basis in one or two plain sentences; move off it only for a reason you state there. "for_cards_and_savings" is what the scale leaves for the whole month's card payments and saving-up goals together: the cards' "pay" figures (each a total for the month, including what has already been sent) plus the saving-up allocations should add up to about that, following the order of attack; the goal instalments are on top, already taken off. "short_of_base_by" means the month does not cover the base: spending_money is still what is left of the base, the gap is expected_on_cards, handled as household_notes describe. "over_allowance_by" means more has already been spent than the month allows: say so plainly without judgement, set spending_money to what the days left realistically need, and take it out of for_cards_and_savings. The base only stays honest if the targets do: when "history_check" is present and differs from the base by more than 10%, say so and propose target changes through budget_changes (at most two lines a month).
+- Card purchases: "card_purchases.itemised_from" is the date from which purchases on the cards in the bank feed are filed line by line (null: none yet, so card spending is known only from balances). Each debt says "purchases_itemised" and "purchases_filed_this_month"; a card with purchases_itemised false is not in the feed and is blind: its spending shows only as a change in its balance, so say that its figures are incomplete. In position_today, "gone_out_so_far" is what has left the current account and "put_on_cards_so_far" is this month's spending that went on cards instead: that money has not left the account yet and is owed to the card on top of the plan's payments, so cash that looks spare because a purchase went on a card is not spare. When purchases appear on a card that holds a promo balance, say so in watch_list with the amount, and name the card to use instead.
 - "actual" is null where nothing has been recorded yet. Early in a month that is normal. If the prior month has no actuals at all, say the review is not possible yet rather than inventing one.
 
 What to do:
@@ -730,7 +792,7 @@ export const CHECKIN_SCHEMA = {
   },
 };
 
-const CHECKIN_SYSTEM = 'You give the Reay family a quick mid-month read on their budget month in progress. Budget months run payday to payday; most fixed costs go out in the first week, so compare variable lines (Food, Travel, Petrol, extras, pets) against the share of the month elapsed, and treat fixed lines as either paid or not yet paid rather than "over". Bank transactions still pending review are not in the actuals yet: say so if there are many. One-offs not yet paid are still to come. If a confirmed plan exists for the month, judge against it. Plain British English, specific pounds, no filler, no emojis.';
+const CHECKIN_SYSTEM = 'You give the Reay family a quick mid-month read on their budget month in progress. Budget months run payday to payday; most fixed costs go out in the first week, so compare variable lines (Food, Travel, Petrol, extras, pets) against the share of the month elapsed, and treat fixed lines as either paid or not yet paid rather than "over". Bank transactions still pending review are not in the actuals yet: say so if there are many. One-offs not yet paid are still to come. If a confirmed plan exists for the month, judge against it. A line\'s actual includes purchases on the credit cards in the bank feed (its on_cards is that part); position_today.gone_out_so_far is what left the current account and put_on_cards_so_far is what went on cards instead. Plain British English, specific pounds, no filler, no emojis.';
 
 export async function generateCheckin(sb, monthId) {
   if (!process.env.ANTHROPIC_API_KEY) throw new Error('ANTHROPIC_API_KEY not configured');

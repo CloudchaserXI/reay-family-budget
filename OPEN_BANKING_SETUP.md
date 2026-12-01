@@ -19,8 +19,9 @@ What you get in the app:
 - The card balances on the Plan tab update from the banks, for cards that are connected and linked. The Amazon
   Barclaycard is not connected: type its balance on the Plan tab from the Barclaycard app at each plan sit-down.
   Payments to it still show, because they leave the Lloyds current account.
-- Card purchases are **not** itemised. A card gives its balance only; the card payment from the current account
-  is what counts as spending, exactly as now.
+- Card purchases **are** itemised for connected cards (since 1 Dec 2026): each purchase is filed on a budget line
+  like a purchase from the current account. The money a card receives is skipped, because the payment from the
+  current account already counts it. The Barclaycard's purchases are not seen.
 
 Two things to expect:
 
@@ -56,7 +57,7 @@ Do this the evening before a plan sit-down, not in the same sitting, so the firs
    latest payments, because the names may only say "Account 1". Go by the payments: the current account has
    your salary and direct debits, a card has shop purchases.
    - the Lloyds current account → "Current account: bring in its payments"
-   - each card → "Credit card: balance only", and pick which card on the Plan tab its balance goes to. The
+   - each card → "Credit card: purchases and balance", and pick which card on the Plan tab its balance goes to. The
      list shows the figure the Plan tab holds now, to compare.
    - savings or anything else → "Leave out"
    Getting this right matters: a card marked as a current account would bring every purchase in a second time.

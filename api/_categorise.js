@@ -33,7 +33,7 @@ export async function learnRule(sb, { description, itemId, action = 'map', sourc
   );
 }
 
-// transactions: [{ id, description, amount, currency, transaction_date }]
+// transactions: [{ id, description, amount, currency, transaction_date, account_id }] (account_id says which lines are from a card)
 // items: [{ id, name, category_id }] (active budget lines)   months: sorted asc by month_date
 // options.maxBatches caps the Claude calls per invocation; unprocessed rows are
 // reported in `remaining` so the caller can continue in a later request.
@@ -47,6 +47,10 @@ export async function categoriseTransactions(sb, { transactions, items, months, 
   const incomeItemIds = new Set(items.filter((i) => i.category_id && i.category_id === incomeCat?.id).map((i) => i.id));
   const { data: fixedCat } = await sb.from('budget_categories').select('id').ilike('name', 'fixed%').maybeSingle();
   const fixedItemIds = new Set(items.filter((i) => i.category_id && i.category_id === fixedCat?.id).map((i) => i.id));
+
+  // Which feed accounts are cards, by the name the household gave the card on the Plan tab.
+  const { data: debtRows } = await sb.from('budget_debts').select('name, ob_account_uid');
+  const cardName = new Map((debtRows || []).filter((d) => d.ob_account_uid != null).map((d) => [String(d.ob_account_uid), d.name]));
 
   const { data: ruleRows } = await sb.from('ob_descriptor_rules').select('id, pattern, action, item_id, review_credits');
   const rules = new Map((ruleRows || []).map((r) => [r.pattern, r]));
@@ -119,7 +123,7 @@ export async function categoriseTransactions(sb, { transactions, items, months, 
     let decisions;
     let source = 'ai';
     try {
-      decisions = await askClaude(batch, items, knownPayees);
+      decisions = await askClaude(batch, items, knownPayees, cardName);
     } catch (err) {
       out.errors.push(`Categorisation unavailable for ${batch.length} transactions: ${err.message}`);
       decisions = batch.map((_, index) => ({ index, itemId: null, confidence: 0 }));
@@ -147,7 +151,7 @@ export async function categoriseTransactions(sb, { transactions, items, months, 
   return out;
 }
 
-async function askClaude(batch, items, knownPayees) {
+async function askClaude(batch, items, knownPayees, cardName = new Map()) {
   if (!process.env.ANTHROPIC_API_KEY) throw new Error('ANTHROPIC_API_KEY not configured');
 
   const itemList = items.map((item) => `- ${item.name} (ID: ${item.id})`).join('\n');
@@ -156,11 +160,11 @@ async function askClaude(batch, items, knownPayees) {
       (tx, i) =>
         `${i}. ${tx.transaction_date}: ${tx.description} (${tx.currency || 'GBP'} ${Math.abs(tx.amount).toFixed(2)}, ${
           tx.amount < 0 ? 'debit' : 'credit'
-        })`
+        }${cardName.has(String(tx.account_id)) ? ', on credit card ' + cardName.get(String(tx.account_id)) : ''})`
     )
     .join('\n');
 
-  const prompt = `Match each UK bank transaction from the Reay family's Lloyds current account to the household budget line it belongs to.
+  const prompt = `Match each UK bank transaction from the Reay family's Lloyds current account and credit cards to the household budget line it belongs to.
 
 Budget lines:
 ${itemList}
@@ -175,6 +179,7 @@ Rules:
 - itemId null when no line fits or you are unsure.
 - confidence ${AUTO_CONFIRM} or above only when the match is clear from the description (for example a direct debit named after the payee of a line, or a payee from the list above).
 - Debits are spending; credits are income or transfers.
+- A line marked "on credit card" was bought with that card: match it to the line for what was bought, exactly as if it had been paid from the current account. A credit on a credit card is a refund: match it to the line the purchase belongs to, with confidence below ${AUTO_CONFIRM}. Interest and fees charged by a card: itemId null unless a line is plainly for card interest.
 - Income: Charlie is paid around the 25th (credits labelled SALARIES on or near the 25th are hers → "Charlie"); Jarryd is paid on the last working day of the month → "Jarryd". Small credits from family members, refunds and marketplace sales are "Other Income" at low confidence.
 - Transfers between the family's own accounts (type TFR or FPO to or from REAY, C REAY, J REAY, JG REAY and the like) are not spending or income: itemId null, confidence 0.
 - Payments to credit cards (HALIFAX CREDIT CARD, HALIFAX CLARITY, AMERICAN EXPRESS and similar) are "Credit Card Payments".

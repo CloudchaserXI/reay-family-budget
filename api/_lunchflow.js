@@ -7,6 +7,7 @@
 // whether an account is a card or a current account, so the household says which is which once ("role"), and it has
 // no consent date, only a status per account. `include_raw` is never requested: the raw bank data can hold account
 // numbers, which this app must not store.
+import { monthIdFor } from './_enablebanking.js';
 export const LF_BASE = (process.env.LUNCHFLOW_API_BASE || 'https://www.lunchflow.app/api/v1').replace(/\/+$/, '');
 
 export const lfConfigured = () => !!process.env.LUNCHFLOW_API_KEY;
@@ -88,11 +89,61 @@ async function signEvidence(sb, userId, rows) {
   return { asIs, flipped };
 }
 
-// Reads everything for one connection: transactions for accounts marked "current", balances for current accounts and
-// cards, card balances onto their linked debts. Each account keeps its own "read up to" date, so a bank that is
-// unavailable for a few days is caught up later without a gap.
+// The wording a card uses for money paid to it. Strict: safe to judge a whole account by.
+export const CARD_PAYMENT = /\bpayment\b.{0,30}\b(received|thank\s*you)\b|\bthank\s*you\b.{0,30}\bpayment\b/i;
+// Looser, and only ever applied to a credit on a card: a refund names the shop, a payment says "payment" or "direct debit".
+const CARD_CREDIT_IS_PAYMENT = /\bpayment\b|\bdirect\s*debit\b/i;
+
+// The feed accounts the household has marked as cards.
+export async function cardUidsFor(sb, userId) {
+  const { data } = await sb.from('ob_connections').select('accounts').eq('user_id', userId).maybeSingle();
+  return new Set((Array.isArray(data?.accounts) ? data.accounts : []).filter((a) => a.role === 'card' || a.cash_account_type === 'CARD').map((a) => String(a.uid)));
+}
+
+// Money paid to a card shows on the card's own statement as a credit. It is the other half of a payment already filed
+// from the current account (or made from another account and typed on the Plan tab), so it is skipped here and never
+// offered for review; counting it would count the payment twice. A card credit that is not a payment is a refund and
+// goes on to be matched like any other line. Recognised by its wording, or by matching the amount of a payment that
+// left the current account for a card up to a day after or a week before.
+// transactions: unmatched rows with { id, account_id, amount, description, transaction_date }. Returns the rows left.
+export async function fileCardPayments(sb, { userId, transactions, months, cardUids }) {
+  if (!cardUids || !cardUids.size || !transactions?.length) return transactions || [];
+  const credits = transactions.filter((t) => cardUids.has(String(t.account_id)) && parseFloat(t.amount) > 0);
+  if (!credits.length) return transactions;
+  const earliest = credits.reduce((m, t) => (t.transaction_date < m ? t.transaction_date : m), credits[0].transaction_date);
+  const [{ data: debts }, { data: outs }] = await Promise.all([
+    sb.from('budget_debts').select('bank_match'),
+    sb.from('ob_transactions').select('account_id, transaction_date, amount, description').eq('user_id', userId).gte('transaction_date', minusDays(earliest, 8)),
+  ]);
+  const names = (debts || []).map((d) => String(d.bank_match || '').toUpperCase()).filter(Boolean);
+  const paidOut = (outs || []).filter((o) => !cardUids.has(String(o.account_id)) && parseFloat(o.amount) < 0 && names.some((n) => String(o.description || '').toUpperCase().includes(n)))
+    .map((o) => ({ date: o.transaction_date, pence: Math.round(Math.abs(parseFloat(o.amount)) * 100), used: false }));
+  const daysAfter = (a, b) => Math.round((Date.parse(a + 'T00:00:00Z') - Date.parse(b + 'T00:00:00Z')) / 864e5);
+  const skipped = new Set();
+  for (const t of credits) {
+    let payment = CARD_CREDIT_IS_PAYMENT.test(t.description || '');
+    if (!payment) {
+      const pence = Math.round(parseFloat(t.amount) * 100);
+      const hit = paidOut.find((p) => !p.used && p.pence === pence && daysAfter(t.transaction_date, p.date) >= -1 && daysAfter(t.transaction_date, p.date) <= 7);
+      if (hit) { hit.used = true; payment = true; }
+    }
+    if (!payment) continue;
+    const monthId = monthIdFor(months, t.transaction_date);
+    if (!monthId) continue;
+    const { error } = await sb.from('ob_transaction_mappings').upsert({ transaction_id: t.id, user_id: userId, item_id: null, month_id: monthId, confidence: 1, source: 'card-payment', confirmed: false, ignored: true }, { onConflict: 'transaction_id' });
+    if (error) console.error('Card payment line ' + t.id + ': ' + error.message);
+    else skipped.add(t.id);
+  }
+  return transactions.filter((t) => !skipped.has(t.id));
+}
+
+// Reads everything for one connection: transactions for accounts marked "current" and for cards (a card's purchases
+// are filed on budget lines like any other spending; the money it receives is skipped later by fileCardPayments),
+// balances for both, and card balances onto their linked debts. Each account keeps its own "read up to" date, so a
+// bank that is unavailable for a few days is caught up later without a gap. A card is read from `cardFrom` (the start
+// of the budget month in progress) the first time.
 // Returns { keyProblem, transactions, details, fromDate, problems[], balances, cardsUpdated, signCheck }.
-export async function pullLunchFlow(sb, connection, { userId, fromDefault }) {
+export async function pullLunchFlow(sb, connection, { userId, fromDefault, cardFrom }) {
   const out = { keyProblem: null, transactions: [], details: [], fromDate: fromDefault, problems: [], balances: 0, cardsUpdated: 0, signCheck: null, unassigned: 0 };
   const list = await lfAccounts();
   if (!list.ok) { out.keyProblem = list.problem; out.details = Array.isArray(connection.accounts) ? connection.accounts : []; return out; }
@@ -113,9 +164,10 @@ export async function pullLunchFlow(sb, connection, { userId, fromDefault }) {
     const label = acc.name || acc.institution || 'Account';
     acc.problem = null;
 
-    if (acc.role === 'current') {
-      const from = acc.read_to ? minusDays(acc.read_to, 3) : fromDefault;
-      if (from < out.fromDate) out.fromDate = from;
+    const isCard = acc.role === 'card';
+    if (acc.role === 'current' || isCard) {
+      const from = acc.read_to ? minusDays(acc.read_to, 3) : isCard ? (cardFrom || fromDefault) : fromDefault;
+      if (!isCard && from < out.fromDate) out.fromDate = from; // fromDate is where statement lines are compared from
       const r = await lf(`/accounts/${encodeURIComponent(acc.uid)}/transactions?from=${from}&to=${today}`);
       if (!r.ok) {
         acc.problem = lfProblem(r);
@@ -134,7 +186,15 @@ export async function pullLunchFlow(sb, connection, { userId, fromDefault }) {
           const provId = tx.id ? `lf:${tx.id}` : `lf:${acc.uid}:${date}:${amount}:${description}`;
           rows.push({ user_id: userId, provider_transaction_id: provId.slice(0, 255), account_id: acc.uid, transaction_date: date, description: description.slice(0, 500), amount: Math.round(amount * 100) / 100, currency: tx.currency || acc.currency || 'GBP' });
         }
-        if (acc.reverse_amounts === undefined || acc.reverse_amounts === null) {
+        if (isCard && (acc.reverse_amounts === undefined || acc.reverse_amounts === null)) {
+          // A card has no statement lines to check against. Money it receives must be a credit: if those lines come
+          // as debits while most other lines come as credits, this account's amounts are the wrong way round.
+          const pays = rows.filter((t) => CARD_PAYMENT.test(t.description));
+          const rest = rows.filter((t) => !CARD_PAYMENT.test(t.description));
+          if (pays.length && pays.every((t) => t.amount < 0) && rest.length && rest.filter((t) => t.amount > 0).length > rest.length / 2) acc.reverse_amounts = true;
+          else if (pays.length && pays.every((t) => t.amount > 0)) acc.reverse_amounts = false;
+        }
+        if (!isCard && (acc.reverse_amounts === undefined || acc.reverse_amounts === null)) {
           const ev = await signEvidence(sb, userId, rows);
           out.signCheck = { account: label, ...ev };
           if (ev.flipped >= 3 && ev.flipped > ev.asIs * 2) acc.reverse_amounts = true;

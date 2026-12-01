@@ -6,7 +6,8 @@ import { lf, lfConfigured, lfAccounts, guessRole } from './_lunchflow.js';
 //   POST { action: 'lf-accounts' }        → the accounts Lunch Flow holds, with a suggested role and the balance of each
 //   POST { action: 'lf-save', accounts }  → saves which account is which and connects the feed
 // accounts: [{ uid, role: 'current' | 'card' | 'ignore', debtId?, useBalance? }]. A current account brings its
-// transactions in; a card gives its balance to the linked debt; ignore is left alone (savings and anything else).
+// transactions in; a card brings its purchases in and gives its balance to the linked debt; ignore is left alone
+// (savings and anything else).
 // useBalance false on a current account keeps its balance out of the plan (for when the feed's figure is wrong): the
 // plan then works from the transactions alone. A card whose balance is wrong is simply left unlinked.
 // Authorization: Bearer <supabase access token>
