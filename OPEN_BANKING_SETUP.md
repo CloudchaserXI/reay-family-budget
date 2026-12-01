@@ -41,11 +41,12 @@ Do this the evening before a plan sit-down, not in the same sitting, so the firs
 4. **Create the API key**: Lunch Flow → Destinations → Add Destination → **REST API**. Copy the key it shows.
    On the same page, under **Account Access**, make sure every account you want is switched on; an account
    switched off there never reaches this app.
-5. **Add it in Vercel**: project `reay-family-budget` → Settings → Environment Variables → name
+5. **Add it in Vercel**: project `reay-family-budget` → Environment Variables (type it into the Find box; do
+   not use "Create Environment", which is something else) → Add Environment Variable → name
    `LUNCHFLOW_API_KEY`, value the key, Production. Type or paste it there yourself. Never paste it into a chat,
    a file in this repo, or an email.
-6. **Optional, for the automatic 6am pull**: add a second variable `CRON_SECRET` with any long random string
-   (40+ characters; a password generator is fine). Without it the feed only updates when you press Pull now.
+6. **The automatic 6am pull** needs a variable called `CRON_SECRET`. It is already in Vercel (seen 1 Dec), so
+   there is nothing to add. If it is ever deleted, the feed only updates when you press Pull now.
 7. **Redeploy** so the site picks the variables up: Vercel → Deployments → the latest one → Redeploy.
 8. **In the app**: Banking → Connect the bank feed (Lunch Flow) → Find my accounts.
 9. **Say which account is which.** Under each account the app shows the balance Lunch Flow reports and its two
