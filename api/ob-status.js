@@ -60,22 +60,25 @@ export default async function handler(req, res) {
   }
 }
 
-// Diagnostic: Lunch Flow can report one card payment twice under two ids. Logs the raw lines of any payee and amount
-// that appears more than once within two days on the current account, so the pattern can be read from the Vercel log.
-function logRepeats(list) {
+// Diagnostic: how the feed's lines were paired with the statement lines already held. Logs how many pairs carry the
+// same wording, how many days the feed's date sits from the statement's, and every pair whose wording differs (a
+// different payment of the same amount that took the statement line's place).
+async function logPairing(sb, userId, list) {
   const txs = Array.isArray(list) ? list : [];
-  if (txs[0]) console.log('LF fields ' + JSON.stringify(Object.keys(txs[0])));
-  const groups = new Map();
-  for (const x of txs) {
-    const k = String(x.description || x.merchant || '').trim().toLowerCase() + '|' + Number(x.amount);
-    groups.set(k, [...(groups.get(k) || []), x]);
+  const { data: held } = await sb.from('ob_transactions').select('transaction_date, description, amount, feed_twin_id').eq('user_id', userId).not('feed_twin_id', 'is', null);
+  const norm = (v) => String(v || '').toLowerCase().replace(/s+/g, ' ').trim();
+  const offsets = {};
+  const crossed = [];
+  let same = 0;
+  let missing = 0;
+  for (const h of held || []) {
+    const x = txs.find((t) => 'lf:' + t.id === h.feed_twin_id);
+    if (!x) { missing++; continue; }
+    const off = Math.round((Date.parse(String(x.date).slice(0, 10)) - Date.parse(h.transaction_date)) / 864e5);
+    if (norm(x.description) === norm(h.description)) { same++; offsets[off] = (offsets[off] || 0) + 1; }
+    else crossed.push({ statement: [h.transaction_date, h.description, Number(h.amount)], feed: [String(x.date).slice(0, 10), x.description, x.amount] });
   }
-  let n = 0;
-  for (const g of groups.values()) {
-    if (g.length < 2 || n >= 15) continue;
-    const d = g.map((x) => Date.parse(String(x.date).slice(0, 10))).sort((p, q) => p - q);
-    if (d.some((v, i) => i && v - d[i - 1] <= 2 * 864e5)) { n++; console.log('LF repeat ' + JSON.stringify(g)); }
-  }
+  console.log('LF pairing ' + JSON.stringify({ same, offsets, missing, crossed }));
 }
 
 function httpError(statusCode, message) {
@@ -108,7 +111,7 @@ async function listForSetup(sb, userId) {
     const id = encodeURIComponent(a.uid);
     const [b, t] = await Promise.all([lf(`/accounts/${id}/balance`), lf(`/accounts/${id}/transactions?from=${from}&to=${today}`)]);
     const amount = Number(b.body?.balance?.amount);
-    if (t.ok && saved.find((x) => x.uid === a.uid)?.role === 'current') logRepeats(t.body?.transactions);
+    if (t.ok && saved.find((x) => x.uid === a.uid)?.role === 'current') await logPairing(sb, userId, t.body?.transactions);
     const recent = (t.ok && Array.isArray(t.body?.transactions) ? t.body.transactions : [])
       .filter((x) => x && !x.isPending && /^\d{4}-\d{2}-\d{2}/.test(String(x.date || '')) && Number.isFinite(Number(x.amount)))
       .sort((x, y) => String(y.date).localeCompare(String(x.date)))
