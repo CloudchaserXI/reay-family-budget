@@ -188,6 +188,9 @@ One AI-generated, user-edited plan per budget month. `month_id` unique FK → `b
 #### `month_oneoffs` (added 28 Nov 2026)
 Known irregular costs for a budget month: `month_id` FK, `description`, `amount`, `goal_id` (nullable: set when the cost is paid from that goal's savings rather than from the month's income), `paid`. Entered in the Plan tab; included in the plan and check-in inputs. Not applied to actuals or goal balances automatically.
 
+#### `debt_balance_history` (added 1 Dec 2026)
+One dated balance per card per day: `debt_id` FK → `budget_debts`, `as_of` date, `balance`, `source` ('bank' or 'typed'), `recorded_at`; primary key (`debt_id`, `as_of`). Written only by the trigger `budget_debts_balance_history` (function `record_debt_balance`, security definer) on insert or update of `budget_debts.balance`; a second write on the same day replaces the first. Read by the plan to estimate spending on each card between two dates. Row-level security: readable by whoever can read the card.
+
 #### `savings_snapshots` (added 28 Nov 2026)
 The real savings account balance, entered once a month: `as_of`, `balance`, `note`. Latest row wins; compared with the sum of active goals' `current_amount` on the Plan tab and in the plan input.
 

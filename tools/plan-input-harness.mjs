@@ -35,4 +35,7 @@ console.log(JSON.stringify({
   debts: input.debts,
   goals: input.goals,
   savings: input.savings,
+  scorecard: input.scorecard,
+  lines_to_look_at: input.lines_to_look_at,
+  spending_allowance_guide: input.spending_allowance_guide,
 }, null, 1));
