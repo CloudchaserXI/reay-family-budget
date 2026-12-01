@@ -34,10 +34,13 @@ Do this the evening before a plan sit-down, not in the same sitting, so the firs
 1. **Sign up** at lunchflow.app and start the trial.
 2. **Connect the banks** there: Lloyds (the two Halifax cards sit under the Lloyds login and should come with
    it) and American Express. Approve each at the bank when asked. (Done 1 Dec. Barclaycard would not connect.)
-3. **If a balance in Lunch Flow looks wrong**, open that account's settings there and try the other balance
-   types (banks report several: current, available, closing). For a card you want what is owed now, not the
-   available credit. You can also rename "Account 1/2/3" there. If a balance still does not match your banking
-   app, do not use it: see step 9.
+3. **Set the balance type for each account** at Lunch Flow: Connections → the account → Settings → Balance.
+   - A credit card: choose **interimBooked** (what you owe). The default, interimAvailable, is the credit you
+     have left and must not be used. Done for both Halifax cards on 1 Dec.
+   - The current account: **interimAvailable** is the balance after pending card payments, which is what the
+     plan should start from. interimBooked leaves pending payments out.
+   You can also rename "Account 1/2/3" there. If a balance still does not match your banking app, do not use
+   it: see step 9. Lunch Flow reads the banks about once a day, so its figures can be up to a day behind.
 4. **Create the API key**: Lunch Flow → Destinations → Add Destination → **REST API**. Copy the key it shows.
    On the same page, under **Account Access**, make sure every account you want is switched on; an account
    switched off there never reaches this app.
