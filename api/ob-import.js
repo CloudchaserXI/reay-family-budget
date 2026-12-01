@@ -45,7 +45,7 @@ export default async function handler(req, res) {
       }
       return true;
     });
-    // Lines the bank feed has already delivered must not be stored twice (matched on amount and date, each once).
+    // Lines the bank feed has already delivered must not be stored twice (matched on wording, amount and date, each once).
     const rows = await dropAlreadyHeld(sb, userId, inRange, { fromDate: cutoff || null, otherSource: 'api', dateOf: (r) => r.date, amountOf: (r) => r.amount });
     const heldByApi = inRange.length - rows.length;
 

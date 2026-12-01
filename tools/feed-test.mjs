@@ -5,6 +5,13 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
+// The sample data is dated around 1 Dec 2026, so the clock is held there: the test gives the same answer on any day.
+const RealDate = Date;
+const FROZEN = RealDate.parse('2026-12-01T12:00:00Z');
+globalThis.Date = class extends RealDate {
+  constructor(...a) { if (a.length) super(...a); else super(FROZEN); }
+  static now() { return FROZEN; }
+};
 const src = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'api');
 const here = fs.mkdtempSync(path.join(os.tmpdir(), 'feed-test-'));
 const dst = path.join(here, 'api');
@@ -242,6 +249,17 @@ check('second pull adds the two new lines, including the repeat coffee', r.total
 r = await call(pull);
 check('third pull adds nothing', r.totalPulled === 0 && db.ob_transactions.length === before + 2);
 
+// 4b. The real case from 1 Dec 2026: a new payment must not be taken for an older one of the same amount.
+// The statement holds a rail fare posted on 30 Nov. The feed has that same fare dated the day before (the day it was
+// made) and, listed first, a different shop for the same £7 a day later. The fare is the statement's line; the shop is new.
+db.ob_transactions.push({ id: 900, user_id: 'one', provider_transaction_id: 'csv:x', account_id: 'csv', transaction_date: '2026-11-30', description: 'GTRAILWAY', amount: -7 });
+LF.tx[101].unshift({ id: 't13', accountId: 101, amount: -7, currency: 'GBP', date: '2026-12-01', description: 'JP-3D PRINT SHACK' });
+LF.tx[101].push({ id: 't12', accountId: 101, amount: -7, currency: 'GBP', date: '2026-11-29', description: 'GTRAILWAY' });
+r = await call(pull);
+check('same amount, different shop: the new payment is kept and the old one is not doubled', r.totalPulled === 1 && r.heldAlready === 1 && db.ob_transactions.some((t) => t.provider_transaction_id === 'lf:t13') && !db.ob_transactions.some((t) => t.provider_transaction_id === 'lf:t12') && db.ob_transactions.find((t) => t.id === 900).feed_twin_id === 'lf:t12', JSON.stringify({ pulled: r.totalPulled, held: r.heldAlready, twin: db.ob_transactions.find((t) => t.id === 900).feed_twin_id }));
+r = await call(pull);
+check('and pulling again changes nothing', r.totalPulled === 0 && r.heldAlready === 1, JSON.stringify({ pulled: r.totalPulled, held: r.heldAlready }));
+
 // 5. one bank needs reconnecting: the rest still work
 LF.expired = [104];
 r = await call(pull);
@@ -271,7 +289,7 @@ check('the Banking tab is told the balance is not used', r.accounts.find((a) => 
 
 // 8. disconnect
 r = await call(disconnect);
-check('disconnect removes the feed and unlinks the cards, keeps the lines', db.ob_connections.length === 0 && db.budget_debts.every((d) => !d.ob_account_uid) && db.ob_transactions.length === before + 2);
+check('disconnect removes the feed and unlinks the cards, keeps the lines', db.ob_connections.length === 0 && db.budget_debts.every((d) => !d.ob_account_uid) && db.ob_transactions.length === before + 4); // + the statement line and the new shop from 4b
 
 // 9. a feed whose amounts are the other way round
 db = fresh(-1);

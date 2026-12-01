@@ -62,7 +62,7 @@ export default async function handler(req, res) {
         allTransactions = feed.transactions;
       }
 
-      // Lines already held from a CSV import (same date within 2 days, same amount, used once each) are not stored again.
+      // Lines already held from a CSV import (same wording and amount within 3 days, used once each) are not stored again.
       const kept = await dropAlreadyHeld(sb, userId, allTransactions, { fromDate, otherSource: 'csv' });
       report.heldAlready += allTransactions.length - kept.length;
       allTransactions = kept;

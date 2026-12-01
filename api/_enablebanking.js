@@ -311,22 +311,31 @@ export async function crossSourceKeys(sb, userId, { excludePrefix, fromDate }) {
 }
 
 // Drops rows the other source already holds: a bank-feed line that was imported from a CSV, or a CSV line the feed
-// already delivered. The two sources describe the same payment differently, so match on amount (to the penny, same
-// sign) and date: same day first, then within 2 days (booking vs posting dates). Each held line is used once, so two
-// genuine £5 payments still both count. otherSource 'csv' = held lines from CSV imports; 'api' = held feed lines.
+// already delivered. Each held line is used once, so two genuine £5 payments still both count.
+// otherSource 'csv' = held lines from CSV imports; 'api' = held feed lines.
+// How two lines are judged to be the same payment (learned from the first real pull, 1 Dec 2026):
+//   1. Same wording and same amount (to the penny, same sign), nearest date first, up to 3 days apart. The feed dates a
+//      card payment on the day it was made and the statement on the day it posted, usually one day later. "Same
+//      wording" also covers one being the start of the other (the feed adds a reference to a transfer).
+//   2. Different wording: only on the same day with the same amount, and only when there is exactly one candidate on
+//      each side. Amount and a near date alone are NOT enough: a new £7 payment was once taken for an older £7 one,
+//      which lost the new payment and counted the old one twice.
 // A CSV line paired with a feed line remembers that line's id (feed_twin_id): the pairing is made once, so when the
-// same feed line comes round again it is recognised exactly, and a later payment of the same amount (another coffee
-// the next day) can never be taken for it.
-export async function dropAlreadyHeld(sb, userId, rows, { fromDate, otherSource, dateOf = (r) => r.transaction_date, amountOf = (r) => r.amount, idOf = (r) => r.provider_transaction_id } = {}) {
+// same feed line comes round again it is recognised exactly.
+export async function dropAlreadyHeld(sb, userId, rows, { fromDate, otherSource, dateOf = (r) => r.transaction_date, amountOf = (r) => r.amount, idOf = (r) => r.provider_transaction_id, descOf = (r) => r.description } = {}) {
   if (!rows.length) return rows;
   const earliest = rows.reduce((m, r) => (dateOf(r) < m ? dateOf(r) : m), dateOf(rows[0]));
-  const from = new Date(new Date((fromDate && fromDate < earliest ? fromDate : earliest) + 'T00:00:00Z').getTime() - 3 * 864e5).toISOString().slice(0, 10);
-  const { data } = await sb.from('ob_transactions').select('id, provider_transaction_id, transaction_date, amount, feed_twin_id').eq('user_id', userId).gte('transaction_date', from);
+  const from = new Date(new Date((fromDate && fromDate < earliest ? fromDate : earliest) + 'T00:00:00Z').getTime() - 4 * 864e5).toISOString().slice(0, 10);
+  const { data } = await sb.from('ob_transactions').select('id, provider_transaction_id, transaction_date, amount, description, feed_twin_id').eq('user_id', userId).gte('transaction_date', from);
   const isCsv = (id) => String(id).startsWith('csv:');
   const pairing = otherSource === 'csv'; // feed rows against held statement lines
+  const wording = (v) => String(v || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const sameWording = (a, b) => !!a && !!b && (a === b || (Math.min(a.length, b.length) >= 4 && (a.startsWith(b) || b.startsWith(a))));
+  const penceOf = (r) => Math.round(parseFloat(amountOf(r)) * 100);
   const pool = (data || []).filter((t) => (otherSource === 'csv' ? isCsv(t.provider_transaction_id) : !isCsv(t.provider_transaction_id)))
-    .map((t) => ({ id: t.id, date: t.transaction_date, pence: Math.round(parseFloat(t.amount) * 100), twin: t.feed_twin_id || null, used: false }));
-  const days = (a, b) => Math.abs(Date.parse(a + 'T00:00:00Z') - Date.parse(b + 'T00:00:00Z')) / 864e5;
+    .map((t) => ({ id: t.id, date: t.transaction_date, pence: Math.round(parseFloat(t.amount) * 100), words: wording(t.description), twin: t.feed_twin_id || null, used: false }));
+  const days = (a, b) => Math.round(Math.abs(Date.parse(a + 'T00:00:00Z') - Date.parse(b + 'T00:00:00Z')) / 864e5);
+  const free = (p) => !p.used && !(pairing && p.twin);
   const held = new Set();
   if (pairing) {
     rows.forEach((r, i) => {
@@ -336,14 +345,24 @@ export async function dropAlreadyHeld(sb, userId, rows, { fromDate, otherSource,
     });
   }
   const paired = [];
-  for (const pass of [0, 2]) {
+  const take = (hit, i, r) => { hit.used = true; held.add(i); if (pairing && idOf(r)) paired.push([hit.id, idOf(r)]); };
+  for (const gap of [0, 1, 2, 3]) {
     rows.forEach((r, i) => {
       if (held.has(i)) return;
-      const pence = Math.round(parseFloat(amountOf(r)) * 100);
-      const hit = pool.find((p) => !p.used && !(pairing && p.twin) && p.pence === pence && days(p.date, dateOf(r)) <= pass);
-      if (hit) { hit.used = true; held.add(i); if (pairing && idOf(r)) paired.push([hit.id, idOf(r)]); }
+      const pence = penceOf(r);
+      const words = wording(descOf(r));
+      const hit = pool.find((p) => free(p) && p.pence === pence && days(p.date, dateOf(r)) === gap && sameWording(p.words, words));
+      if (hit) take(hit, i, r);
     });
   }
+  rows.forEach((r, i) => {
+    if (held.has(i)) return;
+    const pence = penceOf(r);
+    const date = dateOf(r);
+    const candidates = pool.filter((p) => free(p) && p.pence === pence && p.date === date);
+    const rivals = rows.filter((x, j) => !held.has(j) && penceOf(x) === pence && dateOf(x) === date);
+    if (candidates.length === 1 && rivals.length === 1) take(candidates[0], i, r);
+  });
   for (const [id, twin] of paired) await sb.from('ob_transactions').update({ feed_twin_id: twin }).eq('id', id);
   return rows.filter((_, i) => !held.has(i));
 }
