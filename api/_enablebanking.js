@@ -76,11 +76,18 @@ export function createSupabase() {
 // Resolves the calling user from a Supabase access token in the Authorization
 // header. Verifies the JWT against Supabase Auth (rather than just decoding it)
 // so a forged token cannot act as another user. Returns the user id or null.
+// A valid login is not enough: these routes use the service role, and the
+// Supabase project also holds other apps' users, so the caller must be one of
+// the household's logins. The list lives in the database function
+// is_family_user (beside the reay_family_only policies), not in this public
+// repo. Anything but a clear yes is refused.
 export async function verifyUser(sb, req) {
   const header = req.headers.authorization || '';
   if (!header.startsWith('Bearer ')) return null;
   const { data, error } = await sb.auth.getUser(header.slice(7));
   if (error || !data?.user?.id) return null;
+  const { data: family, error: familyError } = await sb.rpc('is_family_user', { p_user: data.user.id });
+  if (familyError || family !== true) return null;
   return data.user.id;
 }
 
@@ -307,23 +314,36 @@ export async function crossSourceKeys(sb, userId, { excludePrefix, fromDate }) {
 // already delivered. The two sources describe the same payment differently, so match on amount (to the penny, same
 // sign) and date: same day first, then within 2 days (booking vs posting dates). Each held line is used once, so two
 // genuine £5 payments still both count. otherSource 'csv' = held lines from CSV imports; 'api' = held feed lines.
-export async function dropAlreadyHeld(sb, userId, rows, { fromDate, otherSource, dateOf = (r) => r.transaction_date, amountOf = (r) => r.amount } = {}) {
+// A CSV line paired with a feed line remembers that line's id (feed_twin_id): the pairing is made once, so when the
+// same feed line comes round again it is recognised exactly, and a later payment of the same amount (another coffee
+// the next day) can never be taken for it.
+export async function dropAlreadyHeld(sb, userId, rows, { fromDate, otherSource, dateOf = (r) => r.transaction_date, amountOf = (r) => r.amount, idOf = (r) => r.provider_transaction_id } = {}) {
   if (!rows.length) return rows;
   const earliest = rows.reduce((m, r) => (dateOf(r) < m ? dateOf(r) : m), dateOf(rows[0]));
   const from = new Date(new Date((fromDate && fromDate < earliest ? fromDate : earliest) + 'T00:00:00Z').getTime() - 3 * 864e5).toISOString().slice(0, 10);
-  const { data } = await sb.from('ob_transactions').select('provider_transaction_id, transaction_date, amount').eq('user_id', userId).gte('transaction_date', from);
+  const { data } = await sb.from('ob_transactions').select('id, provider_transaction_id, transaction_date, amount, feed_twin_id').eq('user_id', userId).gte('transaction_date', from);
   const isCsv = (id) => String(id).startsWith('csv:');
+  const pairing = otherSource === 'csv'; // feed rows against held statement lines
   const pool = (data || []).filter((t) => (otherSource === 'csv' ? isCsv(t.provider_transaction_id) : !isCsv(t.provider_transaction_id)))
-    .map((t) => ({ date: t.transaction_date, pence: Math.round(parseFloat(t.amount) * 100), used: false }));
+    .map((t) => ({ id: t.id, date: t.transaction_date, pence: Math.round(parseFloat(t.amount) * 100), twin: t.feed_twin_id || null, used: false }));
   const days = (a, b) => Math.abs(Date.parse(a + 'T00:00:00Z') - Date.parse(b + 'T00:00:00Z')) / 864e5;
   const held = new Set();
+  if (pairing) {
+    rows.forEach((r, i) => {
+      const id = idOf(r);
+      const hit = id ? pool.find((p) => !p.used && p.twin === id) : null;
+      if (hit) { hit.used = true; held.add(i); }
+    });
+  }
+  const paired = [];
   for (const pass of [0, 2]) {
     rows.forEach((r, i) => {
       if (held.has(i)) return;
       const pence = Math.round(parseFloat(amountOf(r)) * 100);
-      const hit = pool.find((p) => !p.used && p.pence === pence && days(p.date, dateOf(r)) <= pass);
-      if (hit) { hit.used = true; held.add(i); }
+      const hit = pool.find((p) => !p.used && !(pairing && p.twin) && p.pence === pence && days(p.date, dateOf(r)) <= pass);
+      if (hit) { hit.used = true; held.add(i); if (pairing && idOf(r)) paired.push([hit.id, idOf(r)]); }
     });
   }
+  for (const [id, twin] of paired) await sb.from('ob_transactions').update({ feed_twin_id: twin }).eq('id', id);
   return rows.filter((_, i) => !held.has(i));
 }

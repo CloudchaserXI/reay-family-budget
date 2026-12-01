@@ -1,93 +1,69 @@
-# Open Banking Setup — Enable Banking
+# Bank feed setup (Lunch Flow)
 
-The open banking integration uses **Enable Banking** (https://enablebanking.com). We moved to it because GoCardless Bank Account Data (formerly Nordigen) **closed to new signups in 2025**, and the earlier TrueLayer attempt only ever gave sandbox access. Enable Banking has open, self-serve signup, a free tier for personal use, and covers 2,500+ UK & EU banks — including **Lloyds** (and the rest of Lloyds Banking Group).
+> What Jarryd does to switch on the automatic bank feed. Written 1 Dec 2026. The app side is built and tested with
+> sample data; it has not yet run against the real accounts. Statement (CSV) import keeps working throughout and
+> is the permanent backup.
 
-This file is the part left for *you*: create a free Enable Banking application, add a few environment variables in Vercel, redeploy, and connect Lloyds.
+## What it is
 
----
+Lunch Flow (lunchflow.app) is a paid service that reads your bank accounts through regulated open banking and
+hands the data to this app. It is read-only: it cannot move money. Cost at the time of writing: a 7-day free
+trial, then about £5 a month (check their pricing page for the plan that covers three banks).
 
-## How it works (so the steps make sense)
+What you get in the app:
 
-Enable Banking doesn't use a simple API key. Your app authenticates by signing a short-lived **JWT** with an **RSA private key** you generate in their control panel. The app's identity is an **Application ID** (used as the JWT `kid`). So the two secrets you'll add to Vercel are the **Application ID** and the **private key** — the code mints the token itself on every request.
+- The Lloyds current account's payments arrive by themselves. No statement export.
+- The card balances on the Plan tab update from the banks.
+- Card purchases are **not** itemised. A card gives its balance only; the card payment from the current account
+  is what counts as spending, exactly as now.
 
----
+Two things to expect:
 
-## What changed in the code
+- Lunch Flow fetches from the banks about once a day, so a payment made today can take until tomorrow to appear.
+- Each bank needs reconnecting at Lunch Flow about every 90 days (a UK rule). They email a reminder.
 
-| File | Change |
-|---|---|
-| `api/_enablebanking.js` | **New** — shared helpers: signs the RS256 JWT, makes authed calls, Supabase client. Not a route. |
-| `api/ob-institutions.js` | Lists Enable Banking ASPSPs for a country (`GET /aspsps?country=GB`) for the bank picker. |
-| `api/ob-auth-url.js` | Starts authorization (`POST /auth`) and returns the bank-consent URL. |
-| `api/ob-callback.js` | Handles the `?code=&state=` redirect, exchanges the code for a session (`POST /sessions`), stores the linked account IDs. |
-| `api/ob-pull.js` | Pulls transactions (`GET /accounts/{uid}/transactions`, paginated); runs on the daily cron and on-demand. |
-| `api/ob-disconnect.js` | Deletes the Enable Banking session (`DELETE /sessions/{id}`). |
-| `api/ob-status.js`, `api/ob-categorise.js`, `api/ob-confirm.js` | Unchanged (provider-agnostic). |
-| `index.html` | Unchanged — the existing bank picker already passes the chosen bank through. |
-| Database | `ob_connections` gained `session_id` + `authorization_id`; `token_expiry` made nullable; `account_ids` defaults to `{}`. Migration already applied. |
-| `api/_gocardless.js` | **Removed.** |
+## Steps
 
----
+Do this the evening before a plan sit-down, not in the same sitting, so the first pull can be checked calmly.
 
-## Step 1 — Create a free Enable Banking application
+1. **Sign up** at lunchflow.app and start the trial.
+2. **Connect the banks** there: Lloyds (the two Halifax cards sit under the Lloyds login and should come with
+   it), American Express, and Barclaycard (the Amazon card). Approve each at the bank when asked.
+3. **For each card account in Lunch Flow**, if it offers a choice of balance type, pick the current balance
+   (what is owed now), not the available credit.
+4. **Create an API key** in Lunch Flow (Personal API). Copy it.
+5. **Add it in Vercel**: project `reay-family-budget` → Settings → Environment Variables → name
+   `LUNCHFLOW_API_KEY`, value the key, Production. Type or paste it there yourself. Never paste it into a chat,
+   a file in this repo, or an email.
+6. **Optional, for the automatic 6am pull**: add a second variable `CRON_SECRET` with any long random string
+   (40+ characters; a password generator is fine). Without it the feed only updates when you press Pull now.
+7. **Redeploy** so the site picks the variables up: Vercel → Deployments → the latest one → Redeploy.
+8. **In the app**: Banking → Connect the bank feed (Lunch Flow) → Find my accounts.
+9. **Say which account is which.** The app suggests where it can:
+   - the Lloyds current account → "Current account: bring in its payments"
+   - each card → "Credit card: balance only", and pick which card on the Plan tab its balance goes to
+   - savings or anything else → "Leave out"
+   Getting this right matters: a card marked as a current account would bring every purchase in a second time.
+10. **Save and pull.** The first pull starts three days before the newest statement line already imported, so
+    it overlaps on purpose. Lines already here from a statement are recognised and not added again.
 
-1. Go to **https://enablebanking.com/** and sign up (free).
-2. Open the **Control Panel** and **create an application**.
-   - Give it a name (e.g. "Reay Family Budget").
-   - Choose the live/own-account option — Enable Banking calls this **Restricted Production**: it lets an individual connect *their own* bank accounts for free, without a commercial licence. (There's also a pure sandbox if you want to dry-run first.)
-   - When you create the app it generates an **RSA key pair**. **Download the private key** (a `.pem` file) — you only get it once.
-   - Note the **Application ID** shown for the app.
-3. In the app settings, add the **redirect URL** (must match exactly):
-   ```
-   https://reay-family-budget.vercel.app/api/ob-callback
-   ```
-4. If you picked Restricted Production, add **your Lloyds account** to the app's allowed/whitelisted accounts (the consent screen later confirms it).
+## Checking the first pull
 
-> If anything in the control panel is labelled differently, the things you must walk away with are: the **Application ID**, the **private key file**, the **redirect URL registered**, and (for live data) your **own account whitelisted**.
+The green panel shows one line after a pull, for example "3 new lines · 6 already here from a statement import
+· 3 card balances updated". What to look for:
 
----
+- "already here" should be roughly the number of statement lines from the last few days. If it is 0 and "new"
+  is large, stop and tell Claude: the feed and the statement are not being paired.
+- The card balances on the Plan tab should match the card apps (they say "from the bank" with the date).
+- In the Banking review list, the new lines should be ones you recognise from after the last statement.
 
-## Step 2 — Add three settings in Vercel
+If anything looks wrong: Disconnect on the Banking tab (nothing imported is lost), and carry on with a
+statement export. Then tell Claude what you saw.
 
-Vercel → project **reay-family-budget** → **Settings → Environment Variables**, environment **Production**:
+## Later
 
-| Variable | Value |
-|---|---|
-| `ENABLEBANKING_APP_ID` | the Application ID from Step 1 |
-| `ENABLEBANKING_PRIVATE_KEY` | the whole private-key `.pem` file, including the BEGIN / END lines (one line with literal `\n` also works) |
-| `CRON_SECRET` | a long random string (PowerShell command below) |
-
-```powershell
--join ((48..57)+(65..90)+(97..122) | Get-Random -Count 40 | ForEach-Object {[char]$_})
-```
-
-`SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` and `ANTHROPIC_API_KEY` are already set. Type the secrets in yourself; never paste them into a chat.
-
----
-
-## Step 3 — Redeploy
-
-Settings only reach new deployments: Vercel → **Deployments** → latest → **⋯ → Redeploy** (or Claude Code redeploys for you).
-
----
-
-## Step 4 — Connect Lloyds
-
-1. App → **Banking** → **Connect a bank directly** → pick **Lloyds** → **Connect Bank**.
-2. Approve read-only access at Lloyds. One consent should cover the current account and both Halifax cards.
-3. You land back on the app; Banking shows **Lloyds connected**, the linked accounts and their balances.
-4. Press **Pull now** for the first pull (after that it runs every morning at 6). The first pull starts three days before the newest line already imported from a CSV, and lines the CSV already brought in are matched (same amount, date within 2 days, each once) rather than stored twice.
-5. Plan tab → each card → **Edit** → **Balance from the bank feed**: pick the matching card account. From then on every pull writes that card's balance.
-
-What comes in: **transactions from the current account only**. Card accounts give their **balance** only; their purchases are not itemised, because the card payments already sit on the Credit Card Payments line (itemising cards would need that line to become a transfer: a separate decision).
-
----
-
-## Good to know
-
-- **Consent lasts ~90 days.** UK open banking rules require re-approval; the app tracks `consent_expiry`, flips the status to `expired`, and you just reconnect when prompted. The actual granted window is read back from Enable Banking and stored.
-- **Rate limits.** Many banks allow about 4 background fetches per account per day; Pull now says so if the bank refuses. The daily cron uses one.
-- **Amounts.** Enable Banking returns a positive amount plus a `credit_debit_indicator` (`DBIT`/`CRDT`). The code stores debits as negative and the app treats the absolute value as spend — matching the previous behaviour.
-- **Security.** The on-demand pull (Pull now) only runs for the signed-in user (Supabase token); the cron uses CRON_SECRET. Consent starts with the signed-in user and a random state; the user id never travels in the URL.
-- **AI model.** `api/ob-categorise.js` references a Claude model string. If categorisation errors on an unknown model, update that string to a current model.
-- **Pricing caveat.** Enable Banking's free/Restricted Production tier is intended exactly for personal/own-account use; confirm the current limits during signup.
+- **A bank needs reconnecting:** the Banking tab names the account. Reconnect it at lunchflow.app, then Pull now.
+  If the account comes back as "new: say what it is", press Change accounts and choose its role again.
+- **Stopping:** Disconnect in the app, then cancel at Lunch Flow and delete the key in Vercel.
+- **Enable Banking** was tried first (Nov 2026). It does not cover Lloyds, American Express UK or Barclaycard, so
+  it is not used. Its application at enablebanking.com can be deleted.

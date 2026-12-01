@@ -1,9 +1,12 @@
 import { eb, createSupabase, verifyUser, monthIdFor, ensureMonthsThrough, dropAlreadyHeld } from './_enablebanking.js';
+import { pullLunchFlow } from './_lunchflow.js';
 import { categoriseTransactions } from './_categorise.js';
 
-// Pulls from Enable Banking for every connected user: transactions from current accounts (card accounts are read for
-// their balance only, because their purchases are already covered by the Credit Card Payments line), balances for every
-// account, card balances written onto the linked debts, then AI categorisation of the new lines.
+// Pulls the bank feed for every connected user: transactions from current accounts (card accounts are read for their
+// balance only, because their purchases are already covered by the Credit Card Payments line), balances, card
+// balances written onto the linked debts, then categorisation of the new lines.
+// The feed is Lunch Flow (connection.institution_id 'lunchflow'); the older Enable Banking path is kept below for a
+// connection made that way. Statement (CSV) import stays as the permanent fallback and the two never double up.
 // Called by the daily Vercel cron (Authorization: Bearer CRON_SECRET) or by the signed-in user ("Pull now":
 // Authorization: Bearer <supabase token>), which only ever pulls that user's own connection.
 export default async function handler(req, res) {
@@ -22,18 +25,13 @@ export default async function handler(req, res) {
     }
 
     const { data: months } = await sb.from('budget_months').select('id, month_label, month_date, start_date').order('month_date', { ascending: true });
-    const report = { usersProcessed: userIds.length, totalPulled: 0, totalCategorized: 0, heldAlready: 0, balances: 0, cardsUpdated: 0, rateLimited: [], expired: false };
+    const report = { usersProcessed: userIds.length, totalPulled: 0, totalCategorized: 0, byRule: 0, heldAlready: 0, balances: 0, cardsUpdated: 0, rateLimited: [], expired: false, problems: [], unassigned: 0, signCheck: null, feedError: null };
 
     for (const userId of userIds) {
       const { data: connection } = await sb.from('ob_connections').select('*').eq('user_id', userId).maybeSingle();
       if (!connection || connection.status !== 'connected') continue;
 
-      // Which accounts are cards: from the account details stored at connection time. Without details, pull everything.
-      const details = Array.isArray(connection.accounts) ? connection.accounts : [];
-      const typeOf = (uid) => details.find((a) => a.uid === uid)?.cash_account_type || null;
-      const accountIds = connection.account_ids || [];
-
-      // From where: the day after the last pull, or on the first pull from three days before the newest line already
+      // From where: three days before the last pull, or on the first pull from three days before the newest line already
       // held (from CSV imports) so the feed takes over without re-pulling 90 days; never more than 89 days back.
       let fromDate;
       if (connection.last_pull_at) {
@@ -46,65 +44,23 @@ export default async function handler(req, res) {
       }
 
       let allTransactions = [];
-      let accessExpired = false;
-      const newDetails = details.map((a) => ({ ...a }));
-
-      for (const accountId of accountIds) {
-        const isCard = typeOf(accountId) === 'CARD';
-        if (!isCard) {
-          let continuationKey = null;
-          let guard = 0;
-          do {
-            const qs = new URLSearchParams({ date_from: fromDate });
-            if (continuationKey) qs.set('continuation_key', continuationKey);
-            const r = await eb(`/accounts/${accountId}/transactions?${qs.toString()}`, { method: 'GET' });
-            if (!r.ok) {
-              const summary = JSON.stringify(r.body || {});
-              if (r.status === 429 || /RATE_LIMIT/i.test(summary)) report.rateLimited.push(accountId);
-              else if (r.status === 401 || r.status === 403 || /expired|consent|session/i.test(summary)) accessExpired = true;
-              console.error(`Transactions ${accountId}: ${r.status} ${summary}`);
-              break;
-            }
-            for (const tx of r.body?.transactions || []) {
-              if (tx.status && tx.status !== 'BOOK') continue; // booked only; pending lines change
-              const rawAmount = parseFloat(tx.transaction_amount?.amount);
-              if (Number.isNaN(rawAmount)) continue;
-              const signed = tx.credit_debit_indicator === 'DBIT' ? -Math.abs(rawAmount) : Math.abs(rawAmount);
-              const description = (Array.isArray(tx.remittance_information) ? tx.remittance_information.join(' ').trim() : tx.remittance_information || '') || tx.creditor?.name || tx.debtor?.name || tx.additional_information || 'Unknown';
-              const date = (tx.booking_date || tx.value_date || tx.transaction_date || '').split('T')[0];
-              const provId = tx.entry_reference || tx.transaction_id || `${accountId}:${date}:${signed}:${description}`.slice(0, 255);
-              allTransactions.push({ user_id: userId, provider_transaction_id: provId, account_id: accountId, transaction_date: date, description, amount: signed, currency: tx.transaction_amount?.currency || 'GBP' });
-            }
-            continuationKey = r.body?.continuation_key || null; // keep going while a key comes back, even on an empty page
-            guard += 1;
-          } while (continuationKey && guard < 20);
-        }
-        if (accessExpired) break;
-
-        // Balance for every account. Cards: the amount owed, preferring balances that include pending spending.
-        const b = await eb(`/accounts/${accountId}/balances`, { method: 'GET' });
-        if (b.ok && Array.isArray(b.body?.balances) && b.body.balances.length) {
-          const order = isCard ? ['XPCD', 'ITBD', 'CLBD', 'OPBD', 'OTHR'] : ['ITAV', 'XPCD', 'CLAV', 'ITBD', 'CLBD'];
-          const pick = order.map((t) => b.body.balances.find((x) => x.balance_type === t)).find(Boolean) || b.body.balances[0];
-          const amount = parseFloat(pick.balance_amount?.amount);
-          if (Number.isFinite(amount)) {
-            report.balances++;
-            const entry = newDetails.find((a) => a.uid === accountId);
-            const bal = { balance: amount, balance_type: pick.balance_type, balance_at: pick.last_change_date_time || pick.reference_date || new Date().toISOString() };
-            if (entry) Object.assign(entry, bal); else newDetails.push({ uid: accountId, ...bal });
-            if (isCard) {
-              const { data: updated } = await sb.from('budget_debts').update({ balance: Math.round(Math.abs(amount) * 100) / 100, updated_at: new Date().toISOString() }).eq('ob_account_uid', accountId).select('id');
-              report.cardsUpdated += (updated || []).length;
-            }
-          }
-        } else if (!b.ok) {
-          if (b.status === 429) report.rateLimited.push(accountId);
-          console.error(`Balances ${accountId}: ${b.status} ${JSON.stringify(b.body || {})}`);
-        }
+      if (connection.institution_id === 'lunchflow') {
+        const feed = await pullLunchFlow(sb, connection, { userId, fromDefault: fromDate });
+        report.balances += feed.balances;
+        report.cardsUpdated += feed.cardsUpdated;
+        report.problems.push(...feed.problems);
+        report.unassigned += feed.unassigned;
+        if (feed.signCheck) report.signCheck = feed.signCheck;
+        await sb.from('ob_connections').update({ accounts: feed.details, last_error: feed.keyProblem || (feed.problems.length ? feed.problems.join(' · ') : null), updated_at: new Date().toISOString() }).eq('user_id', userId);
+        if (feed.keyProblem) { report.feedError = feed.keyProblem; continue; }
+        allTransactions = feed.transactions;
+        fromDate = feed.fromDate;
+      } else {
+        const feed = await pullEnableBanking(sb, connection, { userId, fromDate, report });
+        await sb.from('ob_connections').update({ accounts: feed.details, ...(feed.accessExpired ? { status: 'expired' } : {}) }).eq('user_id', userId);
+        if (feed.accessExpired) { report.expired = true; continue; }
+        allTransactions = feed.transactions;
       }
-
-      await sb.from('ob_connections').update({ accounts: newDetails, ...(accessExpired ? { status: 'expired' } : {}) }).eq('user_id', userId);
-      if (accessExpired) { report.expired = true; continue; }
 
       // Lines already held from a CSV import (same date within 2 days, same amount, used once each) are not stored again.
       const kept = await dropAlreadyHeld(sb, userId, allTransactions, { fromDate, otherSource: 'csv' });
@@ -115,9 +71,15 @@ export default async function handler(req, res) {
       allTransactions = allTransactions.filter((t) => monthIdFor(monthsNow, t.transaction_date));
 
       if (allTransactions.length) {
-        const { error: upsertError, data: saved } = await sb.from('ob_transactions').upsert(allTransactions, { onConflict: 'user_id,provider_transaction_id' }).select('id');
-        if (upsertError) { console.error('Error saving transactions:', upsertError); continue; }
-        report.totalPulled += saved?.length || 0;
+        // Lines the feed delivered before come back in the three-day overlap: they are left exactly as stored.
+        const { data: known } = await sb.from('ob_transactions').select('provider_transaction_id').eq('user_id', userId).in('provider_transaction_id', allTransactions.map((t) => t.provider_transaction_id));
+        const knownIds = new Set((known || []).map((k) => k.provider_transaction_id));
+        const fresh = allTransactions.filter((t) => !knownIds.has(t.provider_transaction_id));
+        if (fresh.length) {
+          const { error: upsertError, data: saved } = await sb.from('ob_transactions').upsert(fresh, { onConflict: 'user_id,provider_transaction_id' }).select('id');
+          if (upsertError) { console.error('Error saving transactions:', upsertError); report.problems.push('Could not save the new lines: ' + upsertError.message); continue; }
+          report.totalPulled += saved?.length || 0;
+        }
       }
       // Bank side done: move the pull window forward even if categorisation fails.
       await sb.from('ob_connections').update({ last_pull_at: new Date().toISOString() }).eq('user_id', userId);
@@ -129,8 +91,10 @@ export default async function handler(req, res) {
       if (!unmapped.length) continue;
       const { data: items } = await sb.from('budget_items').select('id, name, category_id').eq('is_active', true);
       if (!items?.length || !monthsNow?.length) continue;
-      const result = await categoriseTransactions(sb, { transactions: unmapped, items, months: monthsNow, userId });
+      // Capped per request so a long first pull cannot run out of time; the page's "Finish matching" does the rest.
+      const result = await categoriseTransactions(sb, { transactions: unmapped, items, months: monthsNow, userId }, { maxBatches: 6 });
       report.totalCategorized += result.autoConfirmed;
+      report.byRule += result.byRule || 0;
       for (const e of result.errors) console.error('Categorise:', e);
     }
 
@@ -140,4 +104,70 @@ export default async function handler(req, res) {
     console.error('Pull error:', err.message);
     res.status(500).json({ error: err.message });
   }
+}
+
+// Enable Banking (not used for the UK accounts: it has no Lloyds, Amex or Barclaycard). Kept for a connection made
+// through it. Which accounts are cards comes from the account details stored at connection time.
+async function pullEnableBanking(sb, connection, { userId, fromDate, report }) {
+  const details = Array.isArray(connection.accounts) ? connection.accounts : [];
+  const typeOf = (uid) => details.find((a) => a.uid === uid)?.cash_account_type || null;
+  const accountIds = connection.account_ids || [];
+  const transactions = [];
+  let accessExpired = false;
+  const newDetails = details.map((a) => ({ ...a }));
+
+  for (const accountId of accountIds) {
+    const isCard = typeOf(accountId) === 'CARD';
+    if (!isCard) {
+      let continuationKey = null;
+      let guard = 0;
+      do {
+        const qs = new URLSearchParams({ date_from: fromDate });
+        if (continuationKey) qs.set('continuation_key', continuationKey);
+        const r = await eb(`/accounts/${accountId}/transactions?${qs.toString()}`, { method: 'GET' });
+        if (!r.ok) {
+          const summary = JSON.stringify(r.body || {});
+          if (r.status === 429 || /RATE_LIMIT/i.test(summary)) report.rateLimited.push(accountId);
+          else if (r.status === 401 || r.status === 403 || /expired|consent|session/i.test(summary)) accessExpired = true;
+          console.error(`Transactions ${accountId}: ${r.status} ${summary}`);
+          break;
+        }
+        for (const tx of r.body?.transactions || []) {
+          if (tx.status && tx.status !== 'BOOK') continue; // booked only; pending lines change
+          const rawAmount = parseFloat(tx.transaction_amount?.amount);
+          if (Number.isNaN(rawAmount)) continue;
+          const signed = tx.credit_debit_indicator === 'DBIT' ? -Math.abs(rawAmount) : Math.abs(rawAmount);
+          const description = (Array.isArray(tx.remittance_information) ? tx.remittance_information.join(' ').trim() : tx.remittance_information || '') || tx.creditor?.name || tx.debtor?.name || tx.additional_information || 'Unknown';
+          const date = (tx.booking_date || tx.value_date || tx.transaction_date || '').split('T')[0];
+          const provId = tx.entry_reference || tx.transaction_id || `${accountId}:${date}:${signed}:${description}`.slice(0, 255);
+          transactions.push({ user_id: userId, provider_transaction_id: provId, account_id: accountId, transaction_date: date, description, amount: signed, currency: tx.transaction_amount?.currency || 'GBP' });
+        }
+        continuationKey = r.body?.continuation_key || null; // keep going while a key comes back, even on an empty page
+        guard += 1;
+      } while (continuationKey && guard < 20);
+    }
+    if (accessExpired) break;
+
+    // Balance for every account. Cards: the amount owed, preferring balances that include pending spending.
+    const b = await eb(`/accounts/${accountId}/balances`, { method: 'GET' });
+    if (b.ok && Array.isArray(b.body?.balances) && b.body.balances.length) {
+      const order = isCard ? ['XPCD', 'ITBD', 'CLBD', 'OPBD', 'OTHR'] : ['ITAV', 'XPCD', 'CLAV', 'ITBD', 'CLBD'];
+      const pick = order.map((t) => b.body.balances.find((x) => x.balance_type === t)).find(Boolean) || b.body.balances[0];
+      const amount = parseFloat(pick.balance_amount?.amount);
+      if (Number.isFinite(amount)) {
+        report.balances++;
+        const entry = newDetails.find((a) => a.uid === accountId);
+        const bal = { balance: amount, balance_type: pick.balance_type, balance_at: pick.last_change_date_time || pick.reference_date || new Date().toISOString() };
+        if (entry) Object.assign(entry, bal); else newDetails.push({ uid: accountId, ...bal });
+        if (isCard) {
+          const { data: updated } = await sb.from('budget_debts').update({ balance: Math.round(Math.abs(amount) * 100) / 100, updated_at: new Date().toISOString() }).eq('ob_account_uid', accountId).select('id');
+          report.cardsUpdated += (updated || []).length;
+        }
+      }
+    } else if (!b.ok) {
+      if (b.status === 429) report.rateLimited.push(accountId);
+      console.error(`Balances ${accountId}: ${b.status} ${JSON.stringify(b.body || {})}`);
+    }
+  }
+  return { transactions, details: newDetails, accessExpired };
 }

@@ -945,7 +945,8 @@ function AISavingsPanel({d}){
   const generate=async()=>{
     setStatus('loading');setErr('');
     try{
-      const res=await fetch('/api/ai-savings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({prompt:buildPrompt(),system:'You are a friendly personal finance advisor for the Reay family. Respond ONLY with valid JSON - no markdown fences.'})});
+      const{data:{session:signedIn}}=await sb.auth.getSession();
+      const res=await fetch('/api/ai-savings',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+(signedIn?signedIn.access_token:'')},body:JSON.stringify({prompt:buildPrompt(),system:'You are a friendly personal finance advisor for the Reay family. Respond ONLY with valid JSON - no markdown fences.'})});
       if(!res.ok)throw new Error(await res.text());
       const data=await res.json();
       const raw=(data.content&&data.content[0]&&data.content[0].text)||'';
@@ -1222,7 +1223,7 @@ function Privacy({onBack}){
       React.createElement(Section,{title:'2. What data we hold'},React.createElement(P,null,'The app currently stores:'),React.createElement(Ul,{items:['Monthly budget figures - income, outgoings, and savings amounts entered manually','Actual spending figures - amounts entered manually against each budget category','Savings goals - name, target, current amount, deadline, and priority grade','Your email address and authentication credentials (managed by Supabase Auth)']}),React.createElement(P,null,'From statement imports and, once connected, Open Banking (read-only):'),React.createElement(Ul,{items:['Bank transaction dates, descriptions and amounts','Category mappings - how transactions map to budget lines','Names and balances of linked accounts and credit cards (no account numbers or card numbers)','Card balances, interest rates and payment dates entered for planning','Open Banking consent tokens - time-limited credentials (no passwords stored)']})),
       React.createElement(Section,{title:'3. Why we hold it'},React.createElement(P,null,'All data is held solely to power the budgeting, goal-tracking, and spending analysis features.')),
       React.createElement(Section,{title:'4. Legal basis (UK GDPR)'},React.createElement(P,null,'The legal basis is legitimate interests - personal financial management of the Reay family household.')),
-      React.createElement(Section,{title:'5. Where data is stored'},React.createElement(Ul,{items:['Supabase (PostgreSQL) - AWS eu-west-2 (London). Encrypted at rest and in transit.','Vercel (web hosting) - static files only.','Anthropic Claude API - budget figures and transaction descriptions are sent to categorise transactions and draft the monthly plan, under Anthropic\'s commercial API terms.','Enable Banking (Open Banking) - regulated provider, read-only access to accounts the household links; no bank passwords are seen or stored by this app.']})),
+      React.createElement(Section,{title:'5. Where data is stored'},React.createElement(Ul,{items:['Supabase (PostgreSQL) - AWS eu-west-2 (London). Encrypted at rest and in transit.','Vercel (web hosting) - static files only.','Anthropic Claude API - budget figures and transaction descriptions are sent to categorise transactions and draft the monthly plan, under Anthropic\'s commercial API terms.','Lunch Flow (bank feed) - read-only access to the accounts the household links there, through a regulated open banking provider; no bank passwords are seen or stored by this app.']})),
       React.createElement(Section,{title:'6. How long we keep it'},React.createElement(Ul,{items:['Transaction data - kept while the household uses the app; deleted on request.','Budget configuration - retained indefinitely.','Savings goals - retained until manually deleted.','Open Banking consent - expires after 90 days and must be renewed by the account holder.']})),
       React.createElement(Section,{title:'7. Access and security'},React.createElement(P,null,'Access is restricted to two authorised email addresses. Supabase Row Level Security is in place.')),
       React.createElement(Section,{title:'8. Your rights (UK GDPR)'},React.createElement(P,null,'You have the right to access, deletion, rectification, portability, and objection. Contact reay11@gmail.com.')),
@@ -1230,7 +1231,7 @@ function Privacy({onBack}){
     )
   );
 }
-// Terms of use: a short, plain page, public at /?page=terms (needed by Enable Banking for a production app).
+// Terms of use: a short, plain page, public at /?page=terms (first written for a bank-data provider's application form).
 function Terms({onBack}){
   const sec=(t,...ps)=>React.createElement('div',{className:'mb-6'},React.createElement('h3',{className:'text-base font-bold text-slate-800 mb-2 pb-2 border-b border-slate-100'},t),...ps.map((p,i)=>React.createElement('p',{key:i,className:'text-sm text-slate-600 leading-relaxed mb-2'},p)));
   return React.createElement('div',{className:'space-y-6'},
@@ -1240,7 +1241,7 @@ function Terms({onBack}){
     React.createElement('div',{className:'bg-white rounded-xl border border-slate-200 p-6 shadow-sm'},
       React.createElement('p',{className:'text-xs text-slate-400 mb-6'},'Last updated: 29 November 2026 · Applies to: Reay Family Budget'),
       sec('1. What this is','Reay Family Budget is a private budgeting tool run by Jarryd Reay for his own household. It is not a commercial service and is not offered to the public. Only two authorised family members can sign in.'),
-      sec('2. Bank data','With the account holder\'s consent, the app reads transactions and balances from the household\'s own bank and card accounts, read-only, through Enable Banking, a regulated open banking provider. It cannot move money or make payments. Consent lasts up to 90 days, can be withdrawn at any time by disconnecting in the app or at the bank, and the app never sees bank passwords.'),
+      sec('2. Bank data','With the account holder\'s consent, the app reads transactions and balances from the household\'s own bank and card accounts, read-only, through Lunch Flow, a bank-feed service that uses a regulated open banking provider. It cannot move money or make payments. Consent lasts up to 90 days, can be withdrawn at any time at Lunch Flow or at the bank, and the app never sees bank passwords.'),
       sec('3. Not financial advice','Plans and suggestions in the app, including those drafted with an AI model, are budgeting aids for the household\'s own use, not regulated financial advice. Decisions about payments, credit and savings remain the account holders\' own.'),
       sec('4. Data','How data is held and used is set out in the Privacy & Data Policy at /?page=privacy.'),
       sec('5. Contact','Questions about these terms: reay11@gmail.com.')));
@@ -1248,7 +1249,7 @@ function Terms({onBack}){
 function Banking({d,session}){
   const{items,allItems,categories,actuals,monthBudgets,obTransactions,obMappings,selectedMonth,months,refresh,patchMappings}=d;
   const lineName=id=>(allItems||items).find(i=>i.id==id)?.name||'Unknown';
-  const[obStatus,setObStatus]=useState(null);const[connecting,setConnecting]=useState(false);const[error,setError]=useState('');const[demoMode,setDemoMode]=useState(false);const[institutions,setInstitutions]=useState([]);const[selectedBank,setSelectedBank]=useState('');const[showConnect,setShowConnect]=useState(false);
+  const[obStatus,setObStatus]=useState(null);const[connecting,setConnecting]=useState(false);const[error,setError]=useState('');const[demoMode,setDemoMode]=useState(false);const[showConnect,setShowConnect]=useState(false);const[lfSetup,setLfSetup]=useState(null);const[lfBusy,setLfBusy]=useState(false);
   const[importing,setImporting]=useState(false);const[importResult,setImportResult]=useState(null);const[importError,setImportError]=useState('');const[ignoreBefore,setIgnoreBefore]=useState('');const[assign,setAssign]=useState({});const[busyId,setBusyId]=useState(null);
   const demoMappings=[
     {id:1,month_id:2,transaction_id:101,item_id:items.find(i=>i.name==='Food')?.id,confidence:0.95,confirmed:false,ignored:false},
@@ -1273,13 +1274,38 @@ function Banking({d,session}){
   // Default the import cut-off to the start of the first month that still needs data.
   useEffect(()=>{if(!ignoreBefore&&exportRanges.length)setIgnoreBefore(exportRanges[0].start);},[months,obMappings]);
   useEffect(()=>{if(!session?.access_token||session.access_token==='demo-token')return;const fetchStatus=async()=>{try{const res=await fetch('/api/ob-status',{headers:{Authorization:'Bearer '+session.access_token}});const data=await res.json();setObStatus(data);}catch(err){console.error('Fetch status error:',err);}};fetchStatus();},[session?.access_token]);
-  // Only ask for the bank list when the (parked) open-banking panel is opened; the route errors until Enable Banking is configured.
-  useEffect(()=>{if(!showConnect||institutions.length)return;const fetchInstitutions=async()=>{try{const res=await fetch('/api/ob-institutions?country=gb');const data=await res.json();if(res.ok&&Array.isArray(data.institutions))setInstitutions(data.institutions);else setError(data.error||'Bank list unavailable');}catch(err){console.error('Fetch institutions error:',err);}};fetchInstitutions();},[showConnect]);
   const[pulling,setPulling]=useState(false);const[pullResult,setPullResult]=useState(null);
   const loadStatus=async()=>{try{const res=await fetch('/api/ob-status',{headers:{Authorization:'Bearer '+session.access_token}});setObStatus(await res.json());}catch(err){console.error('Fetch status error:',err);}};
   useEffect(()=>{const q=new URLSearchParams(window.location.search).get('ob');if(!q||!session?.access_token||session.access_token==='demo-token')return;window.history.replaceState({},'',window.location.pathname);if(q==='error')setError('The bank connection did not complete. Try Connect again.');},[]);
   const pullNow=async()=>{setPulling(true);setPullResult(null);setError('');try{const res=await fetch('/api/ob-pull',{method:'POST',headers:{Authorization:'Bearer '+session.access_token}});const data=await res.json();if(!res.ok)throw new Error(data.error||('Pull failed: '+res.status));setPullResult(data);await loadStatus();await refresh();}catch(err){setError(err.message);}setPulling(false);};
-  const handleConnect=async()=>{if(!session?.user?.id){setError('Not authenticated');return;}if(!selectedBank){setError('Please choose your bank first');return;}setConnecting(true);setError('');try{const res=await fetch(`/api/ob-auth-url?institution=${encodeURIComponent(selectedBank)}`,{headers:{Authorization:'Bearer '+session.access_token}});const data=await res.json();if(!res.ok){throw new Error(data.error||`API error: ${res.status}`);}const{url}=data;if(!url)throw new Error('No auth URL returned');window.location.href=url;}catch(err){console.error('Connect error:',err);setError('Failed to connect: '+err.message);setConnecting(false);}};
+  // Bank feed (Lunch Flow): the banks are connected on Lunch Flow's site; here the household says which account is which.
+  const obPost=async body=>{const res=await fetch('/api/ob-status',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+session.access_token},body:JSON.stringify(body)});const data=await res.json();if(!res.ok)throw new Error(data.error||('Failed: '+res.status));return data;};
+  const findAccounts=async()=>{setLfBusy(true);setError('');try{setLfSetup(await obPost({action:'lf-accounts'}));}catch(err){setError(err.message);}setLfBusy(false);};
+  const setLfAccount=(uid,patch)=>setLfSetup(st=>({...st,accounts:st.accounts.map(a=>a.uid===uid?{...a,...patch,guessed:false}:a)}));
+  const saveAccounts=async()=>{setLfBusy(true);setError('');try{await obPost({action:'lf-save',accounts:lfSetup.accounts.map(a=>({uid:a.uid,role:a.role,debtId:a.role==='card'?a.debtId:null}))});setLfSetup(null);setShowConnect(false);await loadStatus();setLfBusy(false);await pullNow();}catch(err){setError(err.message);setLfBusy(false);}};
+  const roleLabel=a=>a.role==='card'||(!a.role&&a.type==='CARD')?'card (balance only)':a.role==='ignore'?'left out':a.role==='current'||(a.role==null&&a.type!=='CARD')?'current account':'new: say what it is';
+  const lfUnassigned=obStatus?.provider==='lunchflow'?(obStatus.accounts||[]).filter(a=>!a.role&&a.status!=='MISSING').length:0;
+  // Called as a plain function (never as a component), so its inputs keep their focus between renders.
+  const lfSetupPanel=()=>React.createElement('div',{className:'mt-4 bg-white border border-slate-200 rounded-lg p-4 text-left'},
+    React.createElement('p',{className:'font-semibold text-slate-800 text-sm'},'Which account is which?'),
+    React.createElement('p',{className:'text-xs text-slate-500 mt-1'},'Lunch Flow does not say which account is a card, so tell the app once. A current account brings its payments in. A card only gives its balance to that card on the Plan tab: its purchases are not brought in, because the card payment from the current account already covers them.'),
+    lfSetup.accounts.length===0&&React.createElement('p',{className:'text-sm text-amber-700 mt-3'},'Lunch Flow has no accounts yet. Connect your banks at lunchflow.app first, then press Find my accounts again.'),
+    React.createElement('div',{className:'mt-3 divide-y divide-slate-100'},...lfSetup.accounts.map(a=>React.createElement('div',{key:a.uid,className:'py-2.5 flex flex-wrap items-center gap-x-3 gap-y-2 text-sm'},
+      React.createElement('div',{className:'flex-1 min-w-[12rem]'},
+        React.createElement('p',{className:'font-medium text-slate-800'},a.name||'Account',a.guessed&&React.createElement('span',{className:'ml-2 text-[10px] font-semibold uppercase tracking-wide text-slate-400'},'suggested')),
+        React.createElement('p',{className:'text-xs text-slate-500'},(a.institution||'Bank')+(a.status&&a.status!=='ACTIVE'?' · '+(a.status==='DISCONNECTED'?'needs reconnecting at Lunch Flow':'Lunch Flow reports a problem'):''))),
+      React.createElement('select',{value:a.role||'',onChange:e=>setLfAccount(a.uid,{role:e.target.value}),className:'border border-slate-300 rounded-lg px-2 py-1.5 text-sm bg-white text-slate-700'},
+        React.createElement('option',{value:''},'Choose…'),
+        React.createElement('option',{value:'current'},'Current account: bring in its payments'),
+        React.createElement('option',{value:'card'},'Credit card: balance only'),
+        React.createElement('option',{value:'ignore'},'Leave out (savings or anything else)')),
+      a.role==='card'&&React.createElement('select',{value:a.debtId||'',onChange:e=>setLfAccount(a.uid,{debtId:e.target.value?parseInt(e.target.value,10):null}),className:'border border-slate-300 rounded-lg px-2 py-1.5 text-sm bg-white text-slate-700'},
+        React.createElement('option',{value:''},'Not linked to a card on the Plan tab'),
+        ...(lfSetup.debts||[]).map(x=>React.createElement('option',{key:x.id,value:x.id},'Balance goes to: '+x.name)))))),
+    React.createElement('div',{className:'mt-3 flex flex-wrap items-center gap-3'},
+      React.createElement('button',{onClick:saveAccounts,disabled:lfBusy||pulling||!lfSetup.accounts.length||lfSetup.accounts.some(a=>!a.role),className:'bg-navy-800 hover:bg-navy-900 disabled:opacity-50 text-white text-sm font-medium px-4 py-2 rounded-lg'},lfBusy?'Saving…':'Save and pull'),
+      React.createElement('button',{onClick:()=>setLfSetup(null),className:'text-sm text-slate-500 hover:text-slate-700'},'Cancel'),
+      lfSetup.accounts.some(a=>!a.role)&&React.createElement('span',{className:'text-xs text-amber-700'},'Choose what every account is first.')));
   // Keeps asking the server to match until nothing is left; each call is capped so a long statement never times out.
   const matchUntilDone=async first=>{
     let total={...first};let guard=0;
@@ -1376,7 +1402,7 @@ function Banking({d,session}){
     ...categories.map(c=>React.createElement('optgroup',{key:c.id,label:c.name},...items.filter(i=>i.category_id===c.id&&i.is_active!==false).map(i=>React.createElement('option',{key:i.id,value:i.id},i.name))))
   );
   return React.createElement('div',{className:'fade-in space-y-6'},
-    React.createElement('div',{className:'flex items-center justify-between'},React.createElement('div',null,React.createElement('h2',{className:'text-xl font-bold text-slate-800'},'🏦 Banking'),React.createElement('p',{className:'text-slate-400 text-sm mt-0.5'},'Import a Lloyds statement, then confirm how each transaction maps to the budget')),React.createElement('button',{onClick:()=>setDemoMode(!demoMode),className:`text-xs font-medium px-3 py-1.5 rounded-lg transition-colors ${demoMode?'bg-amber-100 text-amber-700 border border-amber-300':'bg-slate-100 text-slate-600 border border-slate-300'}`},demoMode?'📋 Demo Mode ON':'📋 Demo Mode')),
+    React.createElement('div',{className:'flex items-center justify-between'},React.createElement('div',null,React.createElement('h2',{className:'text-xl font-bold text-slate-800'},'🏦 Banking'),React.createElement('p',{className:'text-slate-400 text-sm mt-0.5'},'Bank feed or a Lloyds statement in, then confirm how each transaction maps to the budget')),React.createElement('button',{onClick:()=>setDemoMode(!demoMode),className:`text-xs font-medium px-3 py-1.5 rounded-lg transition-colors ${demoMode?'bg-amber-100 text-amber-700 border border-amber-300':'bg-slate-100 text-slate-600 border border-slate-300'}`},demoMode?'📋 Demo Mode ON':'📋 Demo Mode')),
     error&&React.createElement('div',{className:'bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-lg text-sm flex justify-between items-start'},React.createElement('span',null,error),React.createElement('button',{onClick:()=>setError(''),className:'text-red-400 hover:text-red-600 ml-3'},'✕')),
     demoMode&&React.createElement('div',{className:'bg-blue-50 border border-blue-200 text-blue-800 px-4 py-3 rounded-lg text-sm'},'📋 Demo Mode: Showing sample transactions to test the UI'),
     obStatus?.daysUntilExpiry<=7&&obStatus.daysUntilExpiry>0&&React.createElement('div',{className:'bg-amber-50 border border-amber-200 text-amber-800 px-4 py-3 rounded-lg text-sm'},'⚠ Bank consent expires in '+obStatus.daysUntilExpiry+' days'),
@@ -1416,13 +1442,20 @@ function Banking({d,session}){
         React.createElement('div',{className:'flex flex-wrap justify-between items-start gap-3'},
           React.createElement('div',null,
             React.createElement('p',{className:'text-emerald-800 text-sm font-medium'},'✓ '+(obStatus.institution||'Bank')+' connected'),
-            React.createElement('p',{className:'text-emerald-700 text-xs mt-1'},'Last pulled: '+(obStatus.lastPullAt?new Date(obStatus.lastPullAt).toLocaleString('en-GB',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):'not yet')+' · pulls itself every morning at 6'+(obStatus.daysUntilExpiry!=null?' · consent renews in '+obStatus.daysUntilExpiry+' days':''))),
+            React.createElement('p',{className:'text-emerald-700 text-xs mt-1'},'Last pulled: '+(obStatus.lastPullAt?new Date(obStatus.lastPullAt).toLocaleString('en-GB',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):'not yet')+(obStatus.autoPull?' · pulls itself every morning at 6':' · press Pull now to update (the automatic morning pull needs CRON_SECRET in Vercel)')+(obStatus.daysUntilExpiry!=null?' · consent renews in '+obStatus.daysUntilExpiry+' days':'')),
+            obStatus.provider==='lunchflow'&&React.createElement('p',{className:'text-emerald-700 text-xs mt-1'},'Lunch Flow refreshes from the banks about once a day, so a payment made today can take until tomorrow to appear. Each bank needs reconnecting at lunchflow.app about every 90 days; they email a reminder.')),
           React.createElement('div',{className:'flex items-center gap-4'},
             React.createElement('button',{onClick:pullNow,disabled:pulling,className:'bg-navy-800 hover:bg-navy-900 disabled:opacity-50 text-white text-sm font-medium px-4 py-2 rounded-lg'},pulling?'Pulling…':'Pull now'),
-            React.createElement('button',{onClick:()=>{if(confirm('Disconnect the bank? Nothing already imported is lost.')){fetch('/api/ob-disconnect',{method:'POST',headers:{Authorization:'Bearer '+session.access_token}}).then(()=>window.location.reload());}},className:'text-red-600 hover:text-red-700 text-sm font-medium'},'Disconnect'))),
-        (obStatus.accounts||[]).length>0&&React.createElement('div',{className:'mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2'},...obStatus.accounts.map(a=>React.createElement('div',{key:a.uid,className:'bg-white/60 border border-emerald-100 rounded-lg px-3 py-2 flex justify-between gap-3 text-sm'},
-          React.createElement('span',{className:'text-slate-700 truncate'},(a.name||a.product||'Account')+' · '+(a.type==='CARD'?'card (balance only)':'current account')),
-          React.createElement('span',{className:'text-slate-700 tabular-nums whitespace-nowrap'},a.balance!=null?gbp2(Math.abs(a.balance))+(a.type==='CARD'?' owed':''):'—')))),
+            obStatus.provider==='lunchflow'&&React.createElement('button',{onClick:findAccounts,disabled:lfBusy,className:'text-navy-800 hover:underline text-sm font-medium'},lfBusy?'Loading…':'Change accounts'),
+            React.createElement('button',{onClick:()=>{if(confirm('Disconnect the bank feed? Nothing already imported is lost.')){fetch('/api/ob-disconnect',{method:'POST',headers:{Authorization:'Bearer '+session.access_token}}).then(()=>window.location.reload());}},className:'text-red-600 hover:text-red-700 text-sm font-medium'},'Disconnect'))),
+        (obStatus.accounts||[]).length>0&&React.createElement('div',{className:'mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2'},...obStatus.accounts.map(a=>React.createElement('div',{key:a.uid,className:'bg-white border border-emerald-100 rounded-lg px-3 py-2 flex justify-between gap-3 text-sm'},
+          React.createElement('span',{className:'text-slate-700 truncate'},(a.name||a.product||'Account')+(a.institution?' ('+a.institution+')':'')+' · '+roleLabel(a),a.problem&&React.createElement('span',{className:'block text-xs text-amber-700 whitespace-normal'},a.problem),a.status==='MISSING'&&React.createElement('span',{className:'block text-xs text-amber-700 whitespace-normal'},'no longer at Lunch Flow')),
+          React.createElement('span',{className:'text-slate-700 tabular-nums whitespace-nowrap'},a.balance!=null&&a.role!=='ignore'?gbp2(Math.abs(a.balance))+(a.type==='CARD'?' owed':''):'—')))),
+        lfUnassigned>0&&!lfSetup&&React.createElement('p',{className:'text-amber-700 text-xs mt-3'},lfUnassigned+' account'+(lfUnassigned===1?' has':'s have')+' appeared at Lunch Flow with no role yet (this also happens after a bank is reconnected). Press Change accounts and say what '+(lfUnassigned===1?'it is':'they are')+'; nothing is pulled from '+(lfUnassigned===1?'it':'them')+' until then.'),
+        obStatus.lastError&&!pullResult&&React.createElement('p',{className:'text-amber-700 text-xs mt-3'},'Last pull: '+obStatus.lastError),
+        lfSetup&&lfSetupPanel(),
+        pullResult&&pullResult.feedError&&React.createElement('p',{className:'text-red-700 text-xs mt-3'},pullResult.feedError),
+        pullResult&&(pullResult.problems||[]).length>0&&React.createElement('p',{className:'text-amber-700 text-xs mt-3'},pullResult.problems.join(' · ')),
         pullResult&&React.createElement('p',{className:'text-emerald-800 text-xs mt-3'},pullResult.totalPulled+' new line'+(pullResult.totalPulled===1?'':'s')+(pullResult.heldAlready?' · '+pullResult.heldAlready+' already here from a statement import':'')+(pullResult.totalCategorized?' · '+pullResult.totalCategorized+' matched automatically':'')+(pullResult.cardsUpdated?' · '+pullResult.cardsUpdated+' card balance'+(pullResult.cardsUpdated===1?'':'s')+' updated':'')+((pullResult.rateLimited||[]).length?' · the bank limits pulls to a few a day; try again later':''))
       ):obStatus?.status==='expired'?React.createElement('div',{className:'bg-amber-50 border border-amber-200 text-amber-800 p-4 rounded-lg text-sm'},'Bank consent has run out (UK rules: every 90 days). Reconnect below to carry on.'):null,
       pendingMappings.length>0?React.createElement('div',{className:'bg-blue-50 border border-blue-200 p-4 rounded-lg'},React.createElement('p',{className:'text-blue-800 text-sm font-medium'},'📋 '+pendingMappings.length+' transaction'+(pendingMappings.length===1?'':'s')+' waiting for review. Pick a budget line where needed, then Confirm; Skip anything that is not spending (transfers between your own accounts, refunds). Every decision is remembered: the same payee is matched or skipped automatically next time.')):React.createElement('div',{className:'bg-slate-50 border border-slate-200 p-4 rounded-lg'},React.createElement('p',{className:'text-slate-600 text-sm'},txnsToUse.length?'All transactions confirmed.':'No transactions yet. Import a statement above.')),
@@ -1467,14 +1500,17 @@ function Banking({d,session}){
       )
     ):null,
     !demoMode&&!obStatus?.connected&&React.createElement('div',{className:'bg-slate-50 border border-slate-200 rounded-lg p-4'},
-      React.createElement('button',{onClick:()=>setShowConnect(!showConnect),className:'text-sm font-medium text-slate-600 hover:text-slate-800 flex items-center gap-2'},(showConnect?'▾':'▸')+' Connect a bank directly (open banking)'),
-      showConnect&&React.createElement('div',{className:'mt-4 text-center'},
-        React.createElement('p',{className:'text-slate-500 text-sm mb-4'},'Connects through Enable Banking (read-only). Pick Lloyds, approve access at the bank, and transactions arrive daily without a CSV. If the bank list says unavailable, the Enable Banking keys are not yet set in Vercel.'),
-        React.createElement('select',{value:selectedBank,onChange:e=>setSelectedBank(e.target.value),className:'border border-slate-300 rounded-lg px-4 py-2.5 text-sm text-slate-700 w-full max-w-sm mx-auto mb-3 block bg-white'},
-          React.createElement('option',{value:''},institutions.length?'Choose your bank…':'Bank list unavailable (keys not set yet)'),
-          institutions.map(b=>React.createElement('option',{key:b.id,value:b.id},b.name))
-        ),
-        React.createElement('button',{onClick:handleConnect,disabled:connecting||!selectedBank,className:'bg-navy-800 hover:bg-navy-900 disabled:opacity-50 text-white px-6 py-2.5 rounded-lg font-medium transition-colors'},connecting?'Connecting...':'Connect Bank')
+      React.createElement('button',{onClick:()=>setShowConnect(!showConnect),className:'text-sm font-medium text-slate-600 hover:text-slate-800 flex items-center gap-2'},(showConnect?'▾':'▸')+' Connect the bank feed (Lunch Flow)'),
+      showConnect&&React.createElement('div',{className:'mt-4'},
+        React.createElement('p',{className:'text-slate-500 text-sm'},'A read-only feed of the current account and the card balances, so there is no statement to export. Statement import above keeps working as the backup, and the two never double up.'),
+        React.createElement('ol',{className:'text-slate-600 text-sm mt-3 list-decimal pl-5 space-y-1'},
+          React.createElement('li',null,'At lunchflow.app, connect Lloyds (the Halifax cards should come with it), American Express and Barclaycard.'),
+          React.createElement('li',null,'In Lunch Flow, create an API key.'),
+          React.createElement('li',null,'In Vercel, add it as LUNCHFLOW_API_KEY, then redeploy the site.'),
+          React.createElement('li',null,'Come back here and press Find my accounts.')),
+        obStatus&&obStatus.feedAvailable===false&&React.createElement('p',{className:'text-amber-700 text-xs mt-3'},'The key is not in Vercel yet, or the site has not been redeployed since it was added.'),
+        !lfSetup&&React.createElement('button',{onClick:findAccounts,disabled:lfBusy||(obStatus&&obStatus.feedAvailable===false),className:'mt-3 bg-navy-800 hover:bg-navy-900 disabled:opacity-50 text-white px-5 py-2 rounded-lg text-sm font-medium transition-colors'},lfBusy?'Looking…':'Find my accounts'),
+        lfSetup&&lfSetupPanel()
       )
     )
   );
@@ -1491,7 +1527,7 @@ function Plan({d,session}){
   const[notesText,setNotesText]=useState(null);const[notesSaved,setNotesSaved]=useState('');const[notesOpen,setNotesOpen]=useState(false);
   useEffect(()=>{if(!sb||notesText!==null)return;sb.from('plan_household_notes').select('notes').eq('id',1).maybeSingle().then(({data})=>{const t=data?.notes||'';setNotesText(t);setNotesSaved(t);});},[]);
   const saveNotes=async()=>{const{error:e}=await sb.from('plan_household_notes').upsert({id:1,notes:notesText||'',updated_at:new Date().toISOString()});if(e){setError(e.message);return;}setNotesSaved(notesText||'');};
-  const[generating,setGenerating]=useState(false);const[confirming,setConfirming]=useState(false);const[error,setError]=useState('');const[notice,setNotice]=useState('');
+  const[generating,setGenerating]=useState(false);const[confirming,setConfirming]=useState(false);const[reopening,setReopening]=useState(false);const[error,setError]=useState('');const[notice,setNotice]=useState('');
   const[draft,setDraft]=useState(null);const[draftKey,setDraftKey]=useState('');
   const[debtForm,setDebtForm]=useState(null);const[savingDebt,setSavingDebt]=useState(false);
   const[oneoffForm,setOneoffForm]=useState(null);const[savingOneoff,setSavingOneoff]=useState(false);
@@ -1509,8 +1545,14 @@ function Plan({d,session}){
     try{const res=await fetch('/api/plan',{method:'POST',headers:authHeaders,body:JSON.stringify({action:'generate',monthId:selectedMonth.id})});const data=await res.json();if(!res.ok)throw new Error(data.error||('Failed: '+res.status));await refresh();setNotice('Plan generated. Edit any figure, then confirm.');}
     catch(err){setError(err.message);}finally{setGenerating(false);}
   };
+  const reopenPlan=async()=>{
+    if(!selectedMonth||isDemo)return;if(!confirm('Start the '+selectedMonth.month_label+' plan again? Everything confirming it set is put back: the budget changes, amounts added to saving-up goals, and the one-offs it created (any already paid, or with bank payments filed against them, are kept). Payments really made stay in the bank data and the next plan counts them. You can then press Regenerate plan.'))return;
+    setReopening(true);setError('');setNotice('');
+    try{const res=await fetch('/api/plan',{method:'POST',headers:authHeaders,body:JSON.stringify({action:'reopen',monthId:selectedMonth.id})});const data=await res.json();if(!res.ok)throw new Error(data.error||('Failed: '+res.status));await refresh();const kept=(data.undone&&data.undone.oneoffs_kept)||[];setNotice('Plan reopened as a draft. Press Regenerate plan to build it from the latest bank data.'+(kept.length?' Kept because already paid: '+kept.join(', ')+'.':''));}
+    catch(err){setError(err.message);}finally{setReopening(false);}
+  };
   const confirmPlan=async()=>{
-    if(!draft||!selectedMonth)return;if(!confirm('Confirm this plan? Budget changes apply to '+selectedMonth.month_label+', goal allocations are added to the goals and debt payments come off the balances.'))return;
+    if(!draft||!selectedMonth)return;if(!confirm('Confirm this plan? Budget changes apply to '+selectedMonth.month_label+', saving-up amounts are added to those goals and a one-off is created for each goal payment. Card balances are not changed. If things change, Start this plan again puts it all back.'))return;
     setConfirming(true);setError('');setNotice('');
     try{const res=await fetch('/api/plan',{method:'POST',headers:authHeaders,body:JSON.stringify({action:'confirm',monthId:selectedMonth.id,plan:draft})});const data=await res.json();if(!res.ok)throw new Error(data.error||('Failed: '+res.status));await refresh();setNotice('Plan confirmed: '+data.applied.budget_changes+' budget change'+(data.applied.budget_changes===1?'':'s')+', '+data.applied.goals+' goal allocation'+(data.applied.goals===1?'':'s')+', '+data.applied.debts+' debt payment'+(data.applied.debts===1?'':'s')+' applied.');}
     catch(err){setError(err.message);}finally{setConfirming(false);}
@@ -1604,7 +1646,8 @@ function Plan({d,session}){
       React.createElement('div',{className:'flex items-center gap-2'},
         React.createElement('select',{value:selectedMonth?.id||'',onChange:e=>setSelectedMonth(months.find(m=>m.id===parseInt(e.target.value,10))||null),className:'border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-700 bg-white'},...months.map(m=>React.createElement('option',{key:m.id,value:m.id},m.month_label))),
         React.createElement('button',{onClick:checkIn,disabled:checking||!selectedMonth,className:'bg-white hover:bg-slate-50 disabled:opacity-50 text-navy-800 border border-navy-200 px-4 py-2 rounded-lg font-medium text-sm transition-colors'},checking?'Checking…':'How are we doing?'),
-        React.createElement('button',{onClick:generate,disabled:generating||confirmed||!selectedMonth,className:'bg-ember-500 hover:bg-ember-600 disabled:opacity-50 text-navy-900 px-5 py-2 rounded-lg font-semibold text-sm transition-colors'},generating?'Thinking…':planRow?'Regenerate plan':'Generate plan')
+        React.createElement('button',{onClick:generate,disabled:generating||confirmed||!selectedMonth,className:'bg-ember-500 hover:bg-ember-600 disabled:opacity-50 text-navy-900 px-5 py-2 rounded-lg font-semibold text-sm transition-colors'},generating?'Thinking…':planRow?'Regenerate plan':'Generate plan'),
+        confirmed&&!isDemo&&React.createElement('button',{onClick:reopenPlan,disabled:reopening,title:'Puts back what confirming set, so the plan can be regenerated from newer bank data',className:'bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 border border-slate-300 px-4 py-2 rounded-lg font-medium text-sm transition-colors'},reopening?'Putting it back…':'Start this plan again')
       )
     ),
     error&&React.createElement('div',{className:'bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-lg text-sm flex justify-between items-start'},React.createElement('span',null,error),React.createElement('button',{onClick:()=>setError(''),className:'text-red-400 hover:text-red-600 ml-3'},'✕')),
