@@ -269,7 +269,7 @@ export async function gatherPlanInput(sb, monthId) {
     return {
       bank_data_up_to: dataUpTo || null,
       // The real current-account balance from the bank feed, when connected (cards are under debts).
-      current_account_balance: (() => { const accs = (feedRows || []).flatMap((r) => r.accounts || []).filter((a) => a.cash_account_type !== 'CARD' && a.balance != null); return accs.length ? accs.map((a) => ({ account: a.name || a.product || 'current account', balance: money(a.balance), as_of: a.balance_at || null })) : null; })(),
+      current_account_balance: (() => { const accs = (feedRows || []).flatMap((r) => r.accounts || []).filter((a) => a.cash_account_type !== 'CARD' && a.balance != null && a.use_balance !== false); return accs.length ? accs.map((a) => ({ account: a.name || a.product || 'current account', balance: money(a.balance), as_of: a.balance_at || null })) : null; })(),
       days_since_payday: startIso ? Math.max(0, Math.round((Date.parse(new Date().toISOString().slice(0, 10)) - Date.parse(startIso)) / 864e5)) : null,
       income_received: received,
       income_still_expected: stillIn,

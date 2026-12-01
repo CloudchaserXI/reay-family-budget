@@ -199,6 +199,12 @@ r = await call(status, { body: { action: 'lf-accounts' } });
 const g = Object.fromEntries(r.accounts.map((a) => [a.uid, [a.role, a.debtId]]));
 check('roles are suggested, unknown left blank', g['101'][0] === 'current' && g['102'][0] === 'card' && g['103'][0] === 'ignore' && g['104'][0] === 'card' && g['105'][0] === 'card' && g['106'][0] === '', JSON.stringify(g));
 check('cards are matched to the Plan tab by name where it is plain', g['102'][1] === 2 && g['105'][1] === 4 && g['104'][1] === 3, JSON.stringify(g));
+check('each account comes with its balance, and each card with the Plan tab figure', r.accounts.find((a) => a.uid === '102').balance === -512.4 && r.accounts.find((a) => a.uid === '101').balance === 2450.11 && r.debts.find((d) => d.id === 2).balance === 460.48, JSON.stringify(r.accounts.map((a) => a.balance)));
+check('each account shows its two latest booked lines, newest first, never a pending one', r.accounts.find((a) => a.uid === '101').recent.map((x) => x.description).join('|') === 'HALIFAX CREDIT CARD 5434|EMPLOYER LTD SALARY' && r.accounts.find((a) => a.uid === '102').recent.length === 0 && r.accounts.find((a) => a.uid === '101').useBalance === true, JSON.stringify(r.accounts.find((a) => a.uid === '101').recent));
+LF.expired = [104];
+r = await call(status, { body: { action: 'lf-accounts' } });
+check('a balance that cannot be read is left blank, the list still comes back', r.code === 200 && r.accounts.length === 6 && r.accounts.find((a) => a.uid === '104').balance === null && r.accounts.find((a) => a.uid === '101').balance === 2450.11, JSON.stringify(r.accounts && r.accounts.map((a) => a.balance)));
+LF.expired = [];
 r = await call(status, { body: { action: 'lf-save', accounts: roles.filter((x) => x.uid !== '106') } });
 check('saving with an account left unchosen is refused', r.code === 400, r.error);
 r = await call(status, { body: { action: 'lf-save', accounts: roles.map((x) => (x.uid === '104' ? { ...x, debtId: 2 } : x)) } });
@@ -210,6 +216,7 @@ r = await call(status, { body: { action: 'lf-accounts' }, user: 'two' });
 check('the other login cannot connect a second feed', r.code === 409, r.error);
 
 // 3. first pull
+LF.calls = []; // setup read every balance; from here only the pull's own calls are counted
 r = await call(pull);
 const feedRows = () => db.ob_transactions.filter((t) => String(t.provider_transaction_id).startsWith('lf:'));
 check('first pull: only the three lines not already here are added', r.totalPulled === 3 && feedRows().map((t) => t.provider_transaction_id).sort().join() === 'lf:t7,lf:t8,lf:t9', JSON.stringify({ pulled: r.totalPulled, held: r.heldAlready, ids: feedRows().map((t) => t.provider_transaction_id) }));
@@ -254,6 +261,13 @@ const lastPull = conn().last_pull_at;
 r = await call(pull);
 check('a refused key is reported and nothing moves', /refused the key/.test(r.feedError || '') && conn().last_pull_at === lastPull && conn().status === 'connected', r.feedError);
 LF.keyBad = false;
+
+// 7b. a current-account balance the household does not trust is kept out of the plan
+r = await call(status, { body: { action: 'lf-save', accounts: roles.concat([{ uid: '107', role: 'ignore' }]).map((x) => (x.uid === '101' ? { ...x, useBalance: false } : x)) } });
+const untrusted = conn().accounts.find((a) => a.uid === '101');
+check('an untrusted balance is flagged; the account keeps its place in the feed', r.code === 200 && untrusted.use_balance === false && untrusted.read_to != null && conn().accounts.find((a) => a.uid === '102').use_balance === true, JSON.stringify(untrusted));
+r = await call(status, { method: 'GET' });
+check('the Banking tab is told the balance is not used', r.accounts.find((a) => a.uid === '101').useBalance === false && r.accounts.find((a) => a.uid === '102').useBalance === true);
 
 // 8. disconnect
 r = await call(disconnect);

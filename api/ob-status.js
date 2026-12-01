@@ -1,12 +1,14 @@
 import { createSupabase, verifyUser } from './_enablebanking.js';
-import { lfConfigured, lfAccounts, guessRole } from './_lunchflow.js';
+import { lf, lfConfigured, lfAccounts, guessRole } from './_lunchflow.js';
 
 // The bank feed's state, and setting it up (one route: Vercel's Hobby plan allows 12 functions).
 //   GET                                   → whether a feed is connected, its accounts, balances and any problem
-//   POST { action: 'lf-accounts' }        → the accounts Lunch Flow holds, with a suggested role for each
+//   POST { action: 'lf-accounts' }        → the accounts Lunch Flow holds, with a suggested role and the balance of each
 //   POST { action: 'lf-save', accounts }  → saves which account is which and connects the feed
-// accounts: [{ uid, role: 'current' | 'card' | 'ignore', debtId? }]. A current account brings its transactions in; a
-// card gives its balance to the linked debt; ignore is left alone (savings and anything else).
+// accounts: [{ uid, role: 'current' | 'card' | 'ignore', debtId?, useBalance? }]. A current account brings its
+// transactions in; a card gives its balance to the linked debt; ignore is left alone (savings and anything else).
+// useBalance false on a current account keeps its balance out of the plan (for when the feed's figure is wrong): the
+// plan then works from the transactions alone. A card whose balance is wrong is simply left unlinked.
 // Authorization: Bearer <supabase access token>
 export default async function handler(req, res) {
   try {
@@ -48,7 +50,7 @@ export default async function handler(req, res) {
       consentExpiry: connection.consent_expiry,
       // Linked accounts with the last balance read (no account numbers are stored).
       accounts: (connection.accounts || []).map((a) => ({
-        uid: a.uid, name: a.name, institution: a.institution || null, product: a.product, type: a.cash_account_type, role: a.role ?? null,
+        uid: a.uid, name: a.name, institution: a.institution || null, product: a.product, type: a.cash_account_type, role: a.role ?? null, useBalance: a.use_balance !== false,
         status: a.status || null, problem: a.problem || null, balance: a.balance ?? null, balanceAt: a.balance_at || null,
       })),
     });
@@ -78,8 +80,24 @@ async function listForSetup(sb, userId) {
   const list = await lfAccounts();
   if (!list.ok) throw httpError(502, list.problem);
   const saved = existing?.institution_id === 'lunchflow' && Array.isArray(existing.accounts) ? existing.accounts : [];
-  const { data: debts } = await sb.from('budget_debts').select('id, name, ob_account_uid').eq('is_active', true).order('sort_order');
-  const accounts = list.accounts.map((a) => {
+  const { data: debts } = await sb.from('budget_debts').select('id, name, balance, ob_account_uid').eq('is_active', true).order('sort_order');
+  // Each account's balance and its two latest booked lines, read now and only shown: banks can name accounts
+  // "Account 1", "Account 2", and these are then what tells the household which is which. Anything that cannot be
+  // read is left blank; nothing here is stored.
+  const today = new Date().toISOString().slice(0, 10);
+  const from = new Date(Date.now() - 21 * 864e5).toISOString().slice(0, 10);
+  const seen = await Promise.all(list.accounts.map(async (a) => {
+    const id = encodeURIComponent(a.uid);
+    const [b, t] = await Promise.all([lf(`/accounts/${id}/balance`), lf(`/accounts/${id}/transactions?from=${from}&to=${today}`)]);
+    const amount = Number(b.body?.balance?.amount);
+    const recent = (t.ok && Array.isArray(t.body?.transactions) ? t.body.transactions : [])
+      .filter((x) => x && !x.isPending && /^\d{4}-\d{2}-\d{2}/.test(String(x.date || '')) && Number.isFinite(Number(x.amount)))
+      .sort((x, y) => String(y.date).localeCompare(String(x.date)))
+      .slice(0, 2)
+      .map((x) => ({ date: String(x.date).slice(0, 10), description: (String(x.description || x.merchant || '').replace(/\s+/g, ' ').trim() || 'Unknown').slice(0, 60), amount: Number(x.amount) }));
+    return { balance: b.ok && Number.isFinite(amount) ? amount : null, recent };
+  }));
+  const accounts = list.accounts.map((a, i) => {
     const was = saved.find((s) => s.uid === a.uid);
     const linked = (debts || []).find((d) => d.ob_account_uid === a.uid);
     const guess = guessRole(a);
@@ -90,12 +108,15 @@ async function listForSetup(sb, userId) {
     const byName = scored.length && (scored.length === 1 || scored[0].n > scored[1].n) ? [scored[0].d] : [];
     return {
       ...a,
+      balance: seen[i].balance,
+      recent: seen[i].recent,
+      useBalance: was ? was.use_balance !== false : true,
       role: was?.role || (linked ? 'card' : guess),
       guessed: !was?.role && !linked && !!guess,
       debtId: linked?.id || (!was?.role && guess === 'card' && byName.length === 1 ? byName[0].id : null),
     };
   });
-  return { accounts, debts: (debts || []).map((d) => ({ id: d.id, name: d.name })) };
+  return { accounts, debts: (debts || []).map((d) => ({ id: d.id, name: d.name, balance: d.balance == null ? null : Number(d.balance) })) };
 }
 
 async function saveSetup(sb, userId, chosen) {
@@ -127,6 +148,7 @@ async function saveSetup(sb, userId, chosen) {
       role,
       debt_id: debtId,
       cash_account_type: role === 'card' ? 'CARD' : role === 'current' ? 'CACC' : 'OTHR',
+      use_balance: !(role === 'current' && pick.useBalance === false),
       // Kept from before: last balance, how far it has been read, and the checked sign of its amounts.
       ...(was.role === role ? { balance: was.balance ?? null, balance_at: was.balance_at || null, read_to: was.read_to || null, reverse_amounts: was.reverse_amounts ?? null } : {}),
     });
