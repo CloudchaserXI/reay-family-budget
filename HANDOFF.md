@@ -122,6 +122,8 @@ One job per tab; anything that duplicates another tab gets removed.
 6. After the first real pull: check the feed's descriptions against the saved rules and each debt's `bank_match` (card payments must still be recognised), and check the first card lines: purchases filed on sensible lines, each card's incoming payment skipped (not waiting for review), interest lines waiting for a decision.
 7. December is the stress test; routine from the January 2027 month (starts 25 Dec).
 
+**Order agreed 3 Dec 2026:** (a) the first real plan sit-down with Charlie moved from Wed 2 Dec to the weekend of 5–6 Dec; (b) then fix whatever it shows; (c) then build the friends' demo: a made-up family with four months of round numbers, a ready-made plan and a pretend bank pull and check-in that replay the same canned result, all inside the page's demo mode (`generateDemoData()`, no copy of real data, no API calls). Still open with Jarryd: a "Card interest" budget line or skip interest lines; whether to bring November's card purchases in. Health on 3 Dec: the 06:00 pull ran on 2 and 3 Dec (three card balances recorded each day, no error); 26 lines wait for review.
+
 ## 1. Read this first (one minute)
 
 - **What it is:** a family budget app. One `index.html` (React 18 via ESM CDN, no build step) + a handful of Vercel serverless functions in `api/` + a Supabase Postgres database. Live at **https://reay-family-budget.vercel.app**. Installable as a phone app ("Maverick").
