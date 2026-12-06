@@ -27,7 +27,7 @@ for (const f of fs.readdirSync(src)) {
     s = s.slice(0, a) + 'export function createSupabase() { return Promise.resolve(globalThis.__sb); }' + s.slice(b);
   }
   if (f === '_categorise.js') s = `export const AUTO_CONFIRM = 0.9; export const normaliseDescription = (d) => String(d||'').toUpperCase(); export async function learnRule() {} export async function categoriseTransactions(sb, { transactions }) { globalThis.__categorised = transactions.length; return { mapped: transactions.length, autoConfirmed: 0, byRule: 0, ignored: 0, remaining: 0, errors: [] }; }`;
-  if (f === '_plan.js') s = `export async function generatePlan() { return {}; } export async function generateCheckin() { return {}; }`;
+  if (f === '_plan.js') s = `export async function generatePlan() { return {}; } export async function generateCheckin() { return {}; } export async function reworkPlan() { return { plan: {} }; }`;
   fs.writeFileSync(path.join(dst, f), s);
 }
 

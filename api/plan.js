@@ -1,9 +1,11 @@
 import { createSupabase, verifyUser } from './_enablebanking.js';
-import { generatePlan, generateCheckin } from './_plan.js';
+import { generatePlan, generateCheckin, reworkPlan } from './_plan.js';
 
 // One route for the monthly plan (Vercel's Hobby plan allows 12 functions, so
 // the three actions share an entry point).
-// POST { action: 'generate' | 'checkin' | 'confirm' | 'reopen', monthId, plan? }
+// POST { action: 'generate' | 'checkin' | 'rework' | 'confirm' | 'reopen', monthId, plan? }
+// rework: rewrites the plan's words around the amounts the household set (plan = the edited draft; a confirmed plan
+// is reworked from what is stored, its amounts unchanged).
 // Authorization: Bearer <supabase token>
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
@@ -27,6 +29,10 @@ export default async function handler(req, res) {
       return res.json(await generateCheckin(sb, monthId));
     }
 
+    if (action === 'rework') {
+      return res.json(await reworkPlan(sb, monthId, plan));
+    }
+
     if (action === 'confirm') {
       return res.json(await confirmPlan(sb, monthId, plan));
     }
@@ -35,7 +41,7 @@ export default async function handler(req, res) {
       return res.json(await reopenPlan(sb, monthId));
     }
 
-    return res.status(400).json({ error: 'action must be generate, checkin, confirm or reopen' });
+    return res.status(400).json({ error: 'action must be generate, checkin, rework, confirm or reopen' });
   } catch (err) {
     console.error('Plan error:', err.message);
     const status = err.statusCode || 500;

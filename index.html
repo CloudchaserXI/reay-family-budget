@@ -1544,7 +1544,7 @@ function Plan({d,session}){
   const[notesText,setNotesText]=useState(null);const[notesSaved,setNotesSaved]=useState('');const[notesOpen,setNotesOpen]=useState(false);
   useEffect(()=>{if(!sb||notesText!==null)return;sb.from('plan_household_notes').select('notes').eq('id',1).maybeSingle().then(({data})=>{const t=data?.notes||'';setNotesText(t);setNotesSaved(t);});},[]);
   const saveNotes=async()=>{const{error:e}=await sb.from('plan_household_notes').upsert({id:1,notes:notesText||'',updated_at:new Date().toISOString()});if(e){setError(e.message);return;}setNotesSaved(notesText||'');};
-  const[generating,setGenerating]=useState(false);const[confirming,setConfirming]=useState(false);const[reopening,setReopening]=useState(false);const[error,setError]=useState('');const[notice,setNotice]=useState('');
+  const[generating,setGenerating]=useState(false);const[confirming,setConfirming]=useState(false);const[reworking,setReworking]=useState(false);const[reopening,setReopening]=useState(false);const[error,setError]=useState('');const[notice,setNotice]=useState('');
   const[draft,setDraft]=useState(null);const[draftKey,setDraftKey]=useState('');
   const[debtForm,setDebtForm]=useState(null);const[savingDebt,setSavingDebt]=useState(false);
   const[oneoffForm,setOneoffForm]=useState(null);const[savingOneoff,setSavingOneoff]=useState(false);
@@ -1553,7 +1553,7 @@ function Plan({d,session}){
   const confirmed=planRow?.status==='confirmed';
   const isDemo=session?.access_token==='demo-token';
   // Load the stored plan into an editable copy whenever a different plan (or a regenerated one) arrives.
-  useEffect(()=>{const key=planRow?planRow.id+':'+(planRow.generated_at||'')+':'+planRow.status:'';if(key!==draftKey){setDraft(planRow?.plan?JSON.parse(JSON.stringify(planRow.plan)):null);setDraftKey(key);}},[planRow?.id,planRow?.generated_at,planRow?.status]);
+  useEffect(()=>{const key=planRow?planRow.id+':'+(planRow.generated_at||'')+':'+planRow.status+':'+(planRow.plan?._reworked_at||''):'';if(key!==draftKey){setDraft(planRow?.plan?JSON.parse(JSON.stringify(planRow.plan)):null);setDraftKey(key);}},[planRow?.id,planRow?.generated_at,planRow?.status,planRow?.plan?._reworked_at]);
   const authHeaders={Authorization:'Bearer '+(session?.access_token||''),'Content-Type':'application/json'};
   useEffect(()=>{setCheckin(null);},[selectedMonth?.id]);
   const generate=async()=>{
@@ -1568,10 +1568,32 @@ function Plan({d,session}){
     try{const res=await fetch('/api/plan',{method:'POST',headers:authHeaders,body:JSON.stringify({action:'reopen',monthId:selectedMonth.id})});const data=await res.json();if(!res.ok)throw new Error(data.error||('Failed: '+res.status));await refresh();const kept=(data.undone&&data.undone.oneoffs_kept)||[];setNotice('Plan reopened as a draft. Press Regenerate plan to build it from the latest bank data.'+(kept.length?' Kept because already paid: '+kept.join(', ')+'.':''));}
     catch(err){setError(err.message);}finally{setReopening(false);}
   };
+  // The amounts changed since Claude wrote the plan's words (null when the plan does not record what it was written for).
+  // Mirrors amountChanges() in api/_plan.js.
+  const planChanges=p=>{const w=p?._written_for;if(!w)return null;const m=v=>Math.round((parseFloat(v)||0)*100)/100;const out=[];
+    if(m(p.income?.expected)!==m(w.income))out.push({what:'Income to plan on',was:m(w.income),now:m(p.income?.expected)});
+    for(const x of p.debt||[])if(w.debt&&x.debt_id in w.debt&&m(x.pay)!==m(w.debt[x.debt_id]))out.push({what:'Payment to '+x.name,was:m(w.debt[x.debt_id]),now:m(x.pay)});
+    for(const g of p.goals||[])if(w.goals&&g.goal_id in w.goals&&m(g.allocate)!==m(w.goals[g.goal_id]))out.push({what:'Towards '+g.name,was:m(w.goals[g.goal_id]),now:m(g.allocate)});
+    for(const c of p.budget_changes||[]){const o=w.changes?.[c.item_id];if(!o)continue;
+      if(!!c.skip!==!!o.skip)out.push({what:c.name+' budget change',was:o.skip?'kept as it is':'used',now:c.skip?'kept as it is':'used'});
+      else if(!c.skip&&m(c.proposed)!==m(o.proposed))out.push({what:c.name+' figure',was:m(o.proposed),now:m(c.proposed)});
+      if(!c.skip&&(c.scope||null)!==(o.scope||null))out.push({what:c.name+' change applies',was:o.scope==='this_month'?'this month only':'from now on',now:c.scope==='this_month'?'this month only':'from now on'});}
+    return out;};
+  const changed=planChanges(draft)||[];
+  // Claude rewrites the words and the three bottom figures around the household's amounts; the amounts stay as set.
+  const reworkCall=async()=>{const res=await fetch('/api/plan',{method:'POST',headers:authHeaders,body:JSON.stringify({action:'rework',monthId:selectedMonth.id,plan:draft})});const data=await res.json();if(!res.ok)throw new Error(data.error||('Failed: '+res.status));setDraft(data.plan);return data.plan;};
+  const reworkPlan=async()=>{
+    if(!draft||!selectedMonth)return;if(isDemo){setError('Reworking needs a real sign-in.');return;}
+    setReworking(true);setError('');setNotice('');
+    try{await reworkCall();await refresh();setNotice(confirmed?'The plan\'s words and figures now match the amounts you confirmed.':'Plan reworked around your amounts. Read it through, then confirm.');}
+    catch(err){setError(err.message);}finally{setReworking(false);}
+  };
   const confirmPlan=async()=>{
-    if(!draft||!selectedMonth)return;if(!confirm('Confirm this plan? Budget changes apply to '+selectedMonth.month_label+', saving-up amounts are added to those goals and a one-off is created for each goal payment. Card balances are not changed. If things change, Start this plan again puts it all back.'))return;
+    if(!draft||!selectedMonth)return;const redo=changed.length>0&&!isDemo;
+    if(!confirm((redo?'You changed '+changed.length+' amount'+(changed.length===1?'':'s')+'. Claude first rewrites the plan around them (about a minute), then it is confirmed.\n\n':'')+'Confirm this plan? Budget changes apply to '+selectedMonth.month_label+', saving-up amounts are added to those goals and a one-off is created for each goal payment. Card balances are not changed. If things change, Start this plan again puts it all back.'))return;
     setConfirming(true);setError('');setNotice('');
-    try{const res=await fetch('/api/plan',{method:'POST',headers:authHeaders,body:JSON.stringify({action:'confirm',monthId:selectedMonth.id,plan:draft})});const data=await res.json();if(!res.ok)throw new Error(data.error||('Failed: '+res.status));await refresh();setNotice('Plan confirmed: '+data.applied.budget_changes+' budget change'+(data.applied.budget_changes===1?'':'s')+', '+data.applied.goals+' goal allocation'+(data.applied.goals===1?'':'s')+', '+data.applied.debts+' debt payment'+(data.applied.debts===1?'':'s')+' applied.');}
+    try{let toConfirm=draft;if(redo){setReworking(true);try{toConfirm=await reworkCall();}finally{setReworking(false);}}
+      const res=await fetch('/api/plan',{method:'POST',headers:authHeaders,body:JSON.stringify({action:'confirm',monthId:selectedMonth.id,plan:toConfirm})});const data=await res.json();if(!res.ok)throw new Error(data.error||('Failed: '+res.status));await refresh();setNotice('Plan confirmed: '+data.applied.budget_changes+' budget change'+(data.applied.budget_changes===1?'':'s')+', '+data.applied.goals+' goal allocation'+(data.applied.goals===1?'':'s')+', '+data.applied.debts+' debt payment'+(data.applied.debts===1?'':'s')+' applied.');}
     catch(err){setError(err.message);}finally{setConfirming(false);}
   };
   const setNum=(path,i,key,val)=>{const next=JSON.parse(JSON.stringify(draft));next[path][i][key]=val===''?'':parseFloat(val);setDraft(next);};
@@ -1752,6 +1774,13 @@ function Plan({d,session}){
         React.createElement('div',{className:'flex items-center justify-between gap-3 mb-2'},React.createElement('span',{className:`text-xs font-semibold uppercase tracking-wide ${confirmed?'text-emerald-700':'text-navy-700'}`},confirmed?'Confirmed '+new Date(planRow.confirmed_at).toLocaleDateString('en-GB'):'Draft · generated '+new Date(planRow.generated_at).toLocaleString('en-GB',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})),planRow.model&&React.createElement('span',{className:'text-xs text-slate-400'},planRow.model)),
         React.createElement('p',{className:'text-lg font-semibold text-slate-800'},draft.headline)
       ),
+      reworking&&React.createElement('div',{className:'rounded-lg border border-navy-200 bg-navy-50 px-4 py-3 text-sm text-navy-800'},'Claude is rewriting the plan around your amounts. This takes about a minute; the amounts stay exactly as you set them.'),
+      !reworking&&changed.length>0&&React.createElement('div',{className:'rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-slate-700 space-y-2'},
+        React.createElement('p',{className:'font-semibold text-amber-800'},(confirmed?'This plan was confirmed with ':'You have changed ')+changed.length+' amount'+(changed.length===1?'':'s')+'. The words and the three figures at the bottom were written for the earlier amounts.'),
+        React.createElement('ul',{className:'list-disc pl-5 space-y-0.5'},...changed.map((c,i)=>React.createElement('li',{key:i},c.what+': '+(typeof c.was==='number'?gbp2(c.was):c.was)+' → ',React.createElement('b',null,typeof c.now==='number'?gbp2(c.now):c.now)))),
+        React.createElement('div',{className:'flex flex-wrap items-center gap-3'},
+          React.createElement('button',{onClick:reworkPlan,disabled:reworking||confirming,className:'bg-navy-800 hover:bg-navy-700 disabled:opacity-50 text-white px-4 py-2 rounded-lg font-medium text-sm'},'Rework the plan around these amounts'),
+          React.createElement('span',{className:'text-xs text-slate-500'},confirmed?'Only the words and the three figures change; nothing confirmed is undone.':'Or just press Confirm plan: it reworks first, then confirms.'))),
       section('📅 Last month',React.createElement('div',null,
         React.createElement('p',{className:'text-sm text-slate-700 mb-3'},draft.last_month?.summary),
         (draft.last_month?.highlights||[]).length>0&&React.createElement('table',{className:'w-full text-sm'},
@@ -1794,11 +1823,11 @@ function Plan({d,session}){
       )),
       React.createElement('div',{className:'bg-white border border-slate-200 rounded-lg p-5 flex flex-wrap items-center justify-between gap-3'},
         React.createElement('div',{className:'grid grid-cols-1 sm:grid-cols-3 gap-4 flex-1 min-w-[18rem]'},
-          React.createElement('div',null,React.createElement('p',{className:'text-xs text-slate-500'},'Keep in the account for spending'),React.createElement('p',{className:'text-xl font-bold text-slate-800'},draft.spending_money!=null?gbp(draft.spending_money):'—'),draft.spending_money_basis&&React.createElement('p',{className:'text-xs text-slate-400 mt-0.5'},draft.spending_money_basis)),
-          React.createElement('div',null,React.createElement('p',{className:'text-xs text-slate-500'},'Expect to go on the cards'),React.createElement('p',{className:'text-xl font-bold '+((draft.expected_on_cards||0)>0?'text-amber-600':'text-emerald-700')},draft.expected_on_cards!=null?gbp(draft.expected_on_cards):'—'),draft.expected_on_cards_note&&React.createElement('p',{className:'text-xs text-slate-400 mt-0.5'},draft.expected_on_cards_note)),
-          React.createElement('div',null,React.createElement('p',{className:'text-xs text-slate-500'},'Left with no job'),React.createElement('p',{className:'text-xl font-bold '+((draft.left_after_plan||0)<0?'text-red-600':'text-emerald-700')},gbp(draft.left_after_plan)),(draft.left_after_plan||0)<0&&React.createElement('p',{className:'text-xs text-slate-400 mt-0.5'},'Drafted before this plan showed card spending separately; regenerate.'))),
+          React.createElement('div',null,React.createElement('p',{className:'text-xs text-slate-500'},'Keep in the account for spending'+(changed.length?' · before your changes':'')),React.createElement('p',{className:'text-xl font-bold text-slate-800'},draft.spending_money!=null?gbp(draft.spending_money):'—'),draft.spending_money_basis&&React.createElement('p',{className:'text-xs text-slate-400 mt-0.5'},draft.spending_money_basis)),
+          React.createElement('div',null,React.createElement('p',{className:'text-xs text-slate-500'},'Expect to go on the cards'+(changed.length?' · before your changes':'')),React.createElement('p',{className:'text-xl font-bold '+((draft.expected_on_cards||0)>0?'text-amber-600':'text-emerald-700')},draft.expected_on_cards!=null?gbp(draft.expected_on_cards):'—'),draft.expected_on_cards_note&&React.createElement('p',{className:'text-xs text-slate-400 mt-0.5'},draft.expected_on_cards_note)),
+          React.createElement('div',null,React.createElement('p',{className:'text-xs text-slate-500'},'Left with no job'+(changed.length?' · before your changes':'')),React.createElement('p',{className:'text-xl font-bold '+((draft.left_after_plan||0)<0?'text-red-600':'text-emerald-700')},gbp(draft.left_after_plan)),(draft.left_after_plan||0)<0&&React.createElement('p',{className:'text-xs text-slate-400 mt-0.5'},'Drafted before this plan showed card spending separately; regenerate.'))),
         confirmed?React.createElement('p',{className:'text-sm text-emerald-700 font-medium'},'✓ Plan confirmed and applied'):
-        React.createElement('div',{className:'flex items-center gap-3'},React.createElement('p',{className:'text-xs text-slate-400 max-w-xs'},'Confirming applies the budget changes, adds saving-up allocations to those goals and creates a one-off for each paying-off goal (tick it paid when the money goes). Card balances are not changed: they come from the card apps or the bank feed.'),React.createElement('button',{onClick:confirmPlan,disabled:confirming,className:'bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-5 py-2.5 rounded-lg font-medium text-sm'},confirming?'Applying…':'Confirm plan'))
+        React.createElement('div',{className:'flex items-center gap-3'},React.createElement('p',{className:'text-xs text-slate-400 max-w-xs'},'Confirming applies the budget changes, adds saving-up allocations to those goals and creates a one-off for each paying-off goal (tick it paid when the money goes). Card balances are not changed: they come from the card apps or the bank feed.'),React.createElement('button',{onClick:confirmPlan,disabled:confirming||reworking,className:'bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-5 py-2.5 rounded-lg font-medium text-sm'},reworking?'Reworking…':confirming?'Applying…':'Confirm plan'))
       )
     ),
     React.createElement('div',{className:'border-t-2 border-slate-200 pt-6 space-y-6'},
@@ -1897,7 +1926,7 @@ function App(){
       {id:4,name:'Home Improvement',emoji:'🏠',current_amount:2000,target_amount:8000,priority:3,sort_order:4,target_date:'2027-12-31'},
     ];
     const demoAdhoc=[];
-    return{categories:demoCategories,items:demoItems,months:demoMonths,actuals:demoActuals,monthBudgets:demoMonthBudgets,goals:demoGoals,adhocList:demoAdhoc,obTransactions:[],obMappings:[],debts:[{id:1,name:'Credit card',balance:2400,apr:22.9,min_payment:60,is_active:true,promo_balance:1400,promo_apr:0,promo_end:'2027-03-29',statement_day:1,pay_by_day:22}],plans:[{id:1,month_id:2,status:'draft',plan:{headline:'Demo plan: two suggested changes to check the layout.',last_month:{summary:'Demo.',highlights:[]},income:{expected:5000,note:''},debt:[{debt_id:1,name:'Credit card',pay:400,rationale:'Clears the promo in time.'}],card_strategy:'Pay the card on payday, then use it for the weekly shop so the balance is lower for most of the month.',goals:[],budget_changes:[{item_id:3,name:'Bills',current:350,proposed:362,reason:'£362 went out last month.'},{item_id:4,name:'Food',current:600,proposed:550,reason:'Spent £567 last month.'}],road_ahead:[{month:'May 2026',what:'Card promo cleared; savings to £300 a month.'}],watch_list:[],spending_money:1200,spending_money_basis:'Your usual guide; recent months were close to it.',expected_on_cards:300,expected_on_cards_note:'Put it on the card with no promo; about £6 interest, cleared from next month.',left_after_plan:0,notes:''}}],oneoffs:[{id:1,month_id:2,description:'Car service',amount:250,goal_id:null,paid:false},{id:2,month_id:2,description:'Payment towards Holiday (from the plan)',amount:300,goal_id:2,paid:true}],savings:[{id:1,as_of:'2026-04-01',balance:16200}]};
+    return{categories:demoCategories,items:demoItems,months:demoMonths,actuals:demoActuals,monthBudgets:demoMonthBudgets,goals:demoGoals,adhocList:demoAdhoc,obTransactions:[],obMappings:[],debts:[{id:1,name:'Credit card',balance:2400,apr:22.9,min_payment:60,is_active:true,promo_balance:1400,promo_apr:0,promo_end:'2027-03-29',statement_day:1,pay_by_day:22}],plans:[{id:1,month_id:2,status:'draft',generated_at:new Date().toISOString(),plan:{headline:'Demo plan: two suggested changes to check the layout.',_written_for:{income:5000,debt:{1:400},goals:{},changes:{}},last_month:{summary:'Demo.',highlights:[]},income:{expected:5000,note:''},debt:[{debt_id:1,name:'Credit card',pay:400,rationale:'Clears the promo in time.'}],card_strategy:'Pay the card on payday, then use it for the weekly shop so the balance is lower for most of the month.',goals:[],budget_changes:[{item_id:3,name:'Bills',current:350,proposed:362,reason:'£362 went out last month.'},{item_id:4,name:'Food',current:600,proposed:550,reason:'Spent £567 last month.'}],road_ahead:[{month:'May 2026',what:'Card promo cleared; savings to £300 a month.'}],watch_list:[],spending_money:1200,spending_money_basis:'Your usual guide; recent months were close to it.',expected_on_cards:300,expected_on_cards_note:'Put it on the card with no promo; about £6 interest, cleared from next month.',left_after_plan:0,notes:''}}],oneoffs:[{id:1,month_id:2,description:'Car service',amount:250,goal_id:null,paid:false},{id:2,month_id:2,description:'Payment towards Holiday (from the plan)',amount:300,goal_id:2,paid:true}],savings:[{id:1,as_of:'2026-04-01',balance:16200}]};
   };
 
   const refresh=useCallback(async()=>{

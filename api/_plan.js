@@ -755,6 +755,7 @@ export async function generatePlan(sb, monthId) {
   if (data.stop_reason === 'max_tokens') throw new Error('The plan ran out of room before it finished. Press Generate again; if it repeats, tell Claude Code.');
   const text = (data.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('').trim();
   const plan = JSON.parse(text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, ''));
+  plan._written_for = writtenFor(plan);
 
   const now = new Date().toISOString();
   const { data: saved, error } = await sb
@@ -767,6 +768,114 @@ export async function generatePlan(sb, monthId) {
     .single();
   if (error) throw error;
   return { ...saved, usage: data.usage, run };
+}
+
+// What a plan's words were written for: every amount the household can edit on the Plan tab. Stored with the plan as
+// _written_for, so the page (and the rework) can tell which amounts were changed after Claude wrote the words.
+export function writtenFor(plan) {
+  return {
+    income: money(plan?.income?.expected),
+    debt: Object.fromEntries((plan?.debt || []).map((d) => [d.debt_id, money(d.pay)])),
+    goals: Object.fromEntries((plan?.goals || []).map((g) => [g.goal_id, money(g.allocate)])),
+    changes: Object.fromEntries((plan?.budget_changes || []).map((c) => [c.item_id, { proposed: money(c.proposed), scope: c.scope || null, skip: !!c.skip }])),
+  };
+}
+
+// The amounts changed since the words were written; null when the plan does not say what it was written for.
+export function amountChanges(plan) {
+  const w = plan?._written_for;
+  if (!w) return null;
+  const out = [];
+  if (money(plan.income?.expected) !== money(w.income)) out.push({ what: 'income to plan on', was: money(w.income), now: money(plan.income?.expected) });
+  for (const d of plan.debt || []) if (w.debt && d.debt_id in w.debt && money(d.pay) !== money(w.debt[d.debt_id])) out.push({ what: 'payment to ' + d.name, was: money(w.debt[d.debt_id]), now: money(d.pay) });
+  for (const g of plan.goals || []) if (w.goals && g.goal_id in w.goals && money(g.allocate) !== money(w.goals[g.goal_id])) out.push({ what: 'towards ' + g.name, was: money(w.goals[g.goal_id]), now: money(g.allocate) });
+  for (const c of plan.budget_changes || []) {
+    const o = w.changes?.[c.item_id];
+    if (!o) continue;
+    if (!!c.skip !== !!o.skip) out.push({ what: c.name + ' budget change', was: o.skip ? 'kept as it is' : 'used', now: c.skip ? 'kept as it is' : 'used' });
+    else if (!c.skip && money(c.proposed) !== money(o.proposed)) out.push({ what: c.name + ' figure', was: money(o.proposed), now: money(c.proposed) });
+    if (!c.skip && (c.scope || null) !== (o.scope || null)) out.push({ what: c.name + ' change applies', was: o.scope === 'this_month' ? 'this month only' : 'from now on', now: c.scope === 'this_month' ? 'this month only' : 'from now on' });
+  }
+  return out;
+}
+
+const REWORK_SCHEMA = (() => {
+  const s = JSON.parse(JSON.stringify(PLAN_SCHEMA));
+  delete s.properties.last_month;
+  s.required = s.required.filter((k) => k !== 'last_month');
+  return s;
+})();
+
+const REWORK = `REWORKING A PLAN THE HOUSEHOLD HAS EDITED. You wrote a plan for this month; the household read it, changed some amounts and now wants the plan to be true for their amounts. You get the plan as they decided it, the list of what they changed, and today's data.
+- Every amount in the plan is now their decision: each debt's pay, each goal's allocate, each budget change's proposed, scope and whether it is kept as it is (skip), and income expected. Return them exactly as given. Do not put a changed figure back by another route (for example by moving the difference to another card or goal).
+- Rewrite everything else so it matches those amounts: the headline, every rationale and reason, the income note, card_strategy, road_ahead, watch_list and notes. Work out spending_money, expected_on_cards and left_after_plan again with the same rules as the original plan. Money freed by paying less from cash becomes spending money if the spending allowance leaves room for it, otherwise it is left with no job; say which in spending_money_basis. A card-payable instalment that is cut means less on the cards now.
+- A paying-off goal paid less now still has to be paid by its date: work out what each later funding month must now find, and show it in that goal's rationale and in road_ahead. If a cash-only instalment can no longer be met by its date, or a change would mean drawing cash on a card, say so in the headline.
+- Say plainly, once, what the change costs: extra interest in pounds, a bigger later month, a date at risk. Do not argue the household out of their decision; it is theirs.
+- If the plan is already confirmed, the one-offs described "Payment towards ... (from the plan)" are this plan's own goal payments, the same money as goals[].allocate: do not count them twice.
+- Budget changes kept as they are (skip true): give the reason for the suggestion in one sentence, saying it was not used.
+- Keep the voice of the original: plain British English, specific pounds, no filler.`;
+
+// Rewrites a plan around the amounts the household set. A draft is reworked from the edited copy the page sends; a
+// confirmed plan from the stored one (its amounts have been carried out, so only the words and the three figures at
+// the bottom change). The amounts are copied back from the household's plan after Claude answers, whatever it returns.
+export async function reworkPlan(sb, monthId, edited) {
+  if (!process.env.ANTHROPIC_API_KEY) throw new Error('ANTHROPIC_API_KEY not configured');
+  const { data: row } = await sb.from('month_plans').select('id, status, plan, input').eq('month_id', monthId).maybeSingle();
+  if (!row) throw Object.assign(new Error('No plan exists for this month. Generate one first.'), { statusCode: 404 });
+  const confirmed = row.status === 'confirmed';
+  const base = confirmed ? row.plan : edited;
+  if (!base || typeof base !== 'object' || !Array.isArray(base.debt) || !Array.isArray(base.goals)) throw Object.assign(new Error('plan required'), { statusCode: 400 });
+  const changes = amountChanges(base);
+  const input = await gatherPlanInput(sb, monthId);
+  const { _written_for, _reworked_at, last_month, ...decided } = base;
+
+  const { data, run } = await askClaude('rework', {
+    model: 'claude-opus-5-5',
+    max_tokens: 32000,
+    speed: 'fast',
+    system: SYSTEM + '\n\n' + REWORK,
+    output_config: { effort: 'medium', format: { type: 'json_schema', schema: REWORK_SCHEMA } },
+    fallbacks: 'default',
+    messages: [{
+      role: 'user',
+      content: `Budget month "${input.plan_month.label}" (${input.plan_month.start_date} to ${input.plan_month.end_date || 'ongoing'}). Today is ${input.today}.\n\n`
+        + `The plan as the household has decided it${confirmed ? ' (already confirmed and carried out)' : ''}:\n${JSON.stringify(decided, null, 1)}\n\n`
+        + (changes && changes.length ? 'What they changed from what you first wrote:\n' + changes.map((c) => '- ' + c.what + ': ' + c.was + ' → ' + c.now).join('\n') : 'Some amounts may have been edited; treat every amount as decided.')
+        + `\n\nData (today's figures):\n${JSON.stringify(input, null, 1)}`,
+    }],
+  }, { max_tokens: 32000, output_config: { effort: 'medium', format: { type: 'json_schema', schema: REWORK_SCHEMA } } });
+  if (data.stop_reason === 'refusal') throw new Error(`Claude declined (${data.stop_details?.category || 'unknown'})`);
+  if (data.stop_reason === 'max_tokens') throw new Error('The rework ran out of room before it finished. Press it again; if it repeats, tell Claude Code.');
+  const text = (data.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('').trim();
+  const out = JSON.parse(text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, ''));
+
+  // Words and the three bottom figures from Claude; every amount from the household's plan.
+  const by = (arr, k) => new Map((arr || []).map((x) => [x[k], x]));
+  const cd = by(out.debt, 'debt_id'), cg = by(out.goals, 'goal_id'), cc = by(out.budget_changes, 'item_id');
+  const num = (v, was) => (Number.isFinite(Number(v)) ? money(v) : was);
+  const plan = {
+    ...base,
+    headline: out.headline || base.headline,
+    income: { ...base.income, note: out.income?.note || base.income?.note },
+    debt: base.debt.map((d) => ({ ...d, rationale: cd.get(d.debt_id)?.rationale || d.rationale })),
+    goals: base.goals.map((g) => ({ ...g, rationale: cg.get(g.goal_id)?.rationale || g.rationale })),
+    budget_changes: (base.budget_changes || []).map((c) => ({ ...c, reason: cc.get(c.item_id)?.reason || c.reason })),
+    card_strategy: out.card_strategy ?? base.card_strategy,
+    road_ahead: Array.isArray(out.road_ahead) ? out.road_ahead : base.road_ahead,
+    watch_list: Array.isArray(out.watch_list) ? out.watch_list : base.watch_list,
+    spending_money: num(out.spending_money, base.spending_money),
+    spending_money_basis: out.spending_money_basis ?? base.spending_money_basis,
+    expected_on_cards: num(out.expected_on_cards, base.expected_on_cards),
+    expected_on_cards_note: out.expected_on_cards_note ?? base.expected_on_cards_note,
+    left_after_plan: Math.max(0, num(out.left_after_plan, base.left_after_plan)),
+    notes: out.notes ?? base.notes,
+  };
+  const now = new Date().toISOString();
+  plan._written_for = writtenFor(plan);
+  plan._reworked_at = now;
+  const { error } = await sb.from('month_plans').update({ plan, updated_at: now, input: { ...(row.input || {}), _rework_run: run } }).eq('id', row.id);
+  if (error) throw error;
+  return { plan, status: row.status, changes: changes || [], run };
 }
 
 // Mid-month check-in: a short read on how the month in progress is going.
