@@ -1,6 +1,7 @@
 import { eb, createSupabase, verifyUser, monthIdFor, ensureMonthsThrough, dropAlreadyHeld } from './_enablebanking.js';
 import { pullLunchFlow, fileCardPayments } from './_lunchflow.js';
 import { categoriseTransactions } from './_categorise.js';
+import { fileGoalPayments } from './_decide.js';
 
 // Pulls the bank feed for every connected user: transactions from the current account and from the cards (a purchase
 // on a card is spending on a budget line like any other; the money a card receives is the other half of a Credit Card
@@ -26,7 +27,7 @@ export default async function handler(req, res) {
     }
 
     const { data: months } = await sb.from('budget_months').select('id, month_label, month_date, start_date').order('month_date', { ascending: true });
-    const report = { usersProcessed: userIds.length, totalPulled: 0, totalCategorized: 0, byRule: 0, heldAlready: 0, balances: 0, cardsUpdated: 0, cardLines: 0, cardPaymentsSkipped: 0, rateLimited: [], expired: false, problems: [], unassigned: 0, signCheck: null, feedError: null };
+    const report = { usersProcessed: userIds.length, totalPulled: 0, totalCategorized: 0, byRule: 0, heldAlready: 0, balances: 0, cardsUpdated: 0, cardLines: 0, cardPaymentsSkipped: 0, goalPaymentsFiled: 0, rateLimited: [], expired: false, problems: [], unassigned: 0, signCheck: null, feedError: null };
 
     for (const userId of userIds) {
       const { data: connection } = await sb.from('ob_connections').select('*').eq('user_id', userId).maybeSingle();
@@ -108,6 +109,11 @@ export default async function handler(req, res) {
       report.totalCategorized += result.autoConfirmed;
       report.byRule += result.byRule || 0;
       for (const e of result.errors) console.error('Categorise:', e);
+    }
+
+    // Transfers that pay this month's goal instalments, filed by rule as savings, are filed against them instead.
+    for (const userId of userIds) {
+      try { report.goalPaymentsFiled += await fileGoalPayments(sb, userId); } catch (e) { console.error('Goal payments:', e.message); }
     }
 
     console.log('Pull ' + JSON.stringify(report));

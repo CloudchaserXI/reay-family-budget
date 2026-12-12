@@ -326,14 +326,15 @@ export async function dropAlreadyHeld(sb, userId, rows, { fromDate, otherSource,
   if (!rows.length) return rows;
   const earliest = rows.reduce((m, r) => (dateOf(r) < m ? dateOf(r) : m), dateOf(rows[0]));
   const from = new Date(new Date((fromDate && fromDate < earliest ? fromDate : earliest) + 'T00:00:00Z').getTime() - 4 * 864e5).toISOString().slice(0, 10);
-  const { data } = await sb.from('ob_transactions').select('id, provider_transaction_id, transaction_date, amount, description, feed_twin_id').eq('user_id', userId).gte('transaction_date', from);
+  const { data } = await sb.from('ob_transactions').select('id, provider_transaction_id, transaction_date, amount, description, feed_twin_id, split_total, split_of').eq('user_id', userId).gte('transaction_date', from);
   const isCsv = (id) => String(id).startsWith('csv:');
   const pairing = otherSource === 'csv'; // feed rows against held statement lines
   const wording = (v) => String(v || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   const sameWording = (a, b) => !!a && !!b && (a === b || (Math.min(a.length, b.length) >= 4 && (a.startsWith(b) || b.startsWith(a))));
   const penceOf = (r) => Math.round(parseFloat(amountOf(r)) * 100);
-  const pool = (data || []).filter((t) => (otherSource === 'csv' ? isCsv(t.provider_transaction_id) : !isCsv(t.provider_transaction_id)))
-    .map((t) => ({ id: t.id, date: t.transaction_date, pence: Math.round(parseFloat(t.amount) * 100), words: wording(t.description), twin: t.feed_twin_id || null, used: false }));
+  // A payment split into parts is still one payment: its first row carries the whole (split_total), the others are skipped.
+  const pool = (data || []).filter((t) => t.split_of == null && (otherSource === 'csv' ? isCsv(t.provider_transaction_id) : !isCsv(t.provider_transaction_id)))
+    .map((t) => ({ id: t.id, date: t.transaction_date, pence: Math.round(parseFloat(t.split_total ?? t.amount) * 100), words: wording(t.description), twin: t.feed_twin_id || null, used: false }));
   const days = (a, b) => Math.round(Math.abs(Date.parse(a + 'T00:00:00Z') - Date.parse(b + 'T00:00:00Z')) / 864e5);
   const free = (p) => !p.used && !(pairing && p.twin);
   const held = new Set();

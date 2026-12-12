@@ -755,7 +755,7 @@ export async function generatePlan(sb, monthId) {
   if (data.stop_reason === 'max_tokens') throw new Error('The plan ran out of room before it finished. Press Generate again; if it repeats, tell Claude Code.');
   const text = (data.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('').trim();
   const plan = JSON.parse(text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, ''));
-  plan._written_for = writtenFor(plan);
+  plan._written_for = writtenFor(plan, input.plan_month.one_offs);
 
   const now = new Date().toISOString();
   const { data: saved, error } = await sb
@@ -770,10 +770,13 @@ export async function generatePlan(sb, monthId) {
   return { ...saved, usage: data.usage, run };
 }
 
-// What a plan's words were written for: every amount the household can edit on the Plan tab. Stored with the plan as
-// _written_for, so the page (and the rework) can tell which amounts were changed after Claude wrote the words.
-export function writtenFor(plan) {
+// What a plan's words were written for: every amount the household can edit on the Plan tab, and the month's one-offs
+// (except the goal payments a confirmed plan creates itself). Stored with the plan as _written_for, so the page (and
+// the rework) can tell what was changed after Claude wrote the words.
+const ownOneoffs = (list) => (list || []).filter((o) => !/^Payment towards .* \(from the plan\)$/.test(o.description || ''));
+export function writtenFor(plan, oneoffs) {
   return {
+    ...(oneoffs ? { oneoffs: Object.fromEntries(ownOneoffs(oneoffs).map((o) => [o.id, { d: o.description, a: money(o.amount) }])) } : {}),
     income: money(plan?.income?.expected),
     debt: Object.fromEntries((plan?.debt || []).map((d) => [d.debt_id, money(d.pay)])),
     goals: Object.fromEntries((plan?.goals || []).map((g) => [g.goal_id, money(g.allocate)])),
@@ -782,7 +785,8 @@ export function writtenFor(plan) {
 }
 
 // The amounts changed since the words were written; null when the plan does not say what it was written for.
-export function amountChanges(plan) {
+// oneoffs: the month's one-offs now (compared only when the plan recorded them).
+export function amountChanges(plan, oneoffs) {
   const w = plan?._written_for;
   if (!w) return null;
   const out = [];
@@ -795,6 +799,15 @@ export function amountChanges(plan) {
     if (!!c.skip !== !!o.skip) out.push({ what: c.name + ' budget change', was: o.skip ? 'kept as it is' : 'used', now: c.skip ? 'kept as it is' : 'used' });
     else if (!c.skip && money(c.proposed) !== money(o.proposed)) out.push({ what: c.name + ' figure', was: money(o.proposed), now: money(c.proposed) });
     if (!c.skip && (c.scope || null) !== (o.scope || null)) out.push({ what: c.name + ' change applies', was: o.scope === 'this_month' ? 'this month only' : 'from now on', now: c.scope === 'this_month' ? 'this month only' : 'from now on' });
+  }
+  if (w.oneoffs && oneoffs) {
+    const now = ownOneoffs(oneoffs);
+    for (const [id, o] of Object.entries(w.oneoffs)) {
+      const cur = now.find((x) => String(x.id) === String(id));
+      if (!cur) out.push({ what: 'one-off ' + o.d, was: money(o.a), now: 'removed' });
+      else if (money(cur.amount) !== money(o.a) || (cur.description || '') !== (o.d || '')) out.push({ what: 'one-off ' + o.d + ((cur.description || '') !== (o.d || '') ? ' (now ' + cur.description + ')' : ''), was: money(o.a), now: money(cur.amount) });
+    }
+    for (const x of now) if (!(String(x.id) in w.oneoffs)) out.push({ what: 'new one-off ' + x.description, was: 'none', now: money(x.amount) });
   }
   return out;
 }
@@ -810,6 +823,7 @@ const REWORK = `REWORKING A PLAN THE HOUSEHOLD HAS EDITED. You wrote a plan for 
 - Every amount in the plan is now their decision: each debt's pay, each goal's allocate, each budget change's proposed, scope and whether it is kept as it is (skip), and income expected. Return them exactly as given. Do not put a changed figure back by another route (for example by moving the difference to another card or goal).
 - Rewrite everything else so it matches those amounts: the headline, every rationale and reason, the income note, card_strategy, road_ahead, watch_list and notes. Work out spending_money, expected_on_cards and left_after_plan again with the same rules as the original plan. Money freed by paying less from cash becomes spending money if the spending allowance leaves room for it, otherwise it is left with no job; say which in spending_money_basis. A card-payable instalment that is cut means less on the cards now.
 - A paying-off goal paid less now still has to be paid by its date: work out what each later funding month must now find, and show it in that goal's rationale and in road_ahead. If a cash-only instalment can no longer be met by its date, or a change would mean drawing cash on a card, say so in the headline.
+- A one-off they changed, removed or added is now what the month holds (the data has it): plan around it.
 - Say plainly, once, what the change costs: extra interest in pounds, a bigger later month, a date at risk. Do not argue the household out of their decision; it is theirs.
 - If the plan is already confirmed, the one-offs described "Payment towards ... (from the plan)" are this plan's own goal payments, the same money as goals[].allocate: do not count them twice.
 - Budget changes kept as they are (skip true): give the reason for the suggestion in one sentence, saying it was not used.
@@ -825,8 +839,8 @@ export async function reworkPlan(sb, monthId, edited) {
   const confirmed = row.status === 'confirmed';
   const base = confirmed ? row.plan : edited;
   if (!base || typeof base !== 'object' || !Array.isArray(base.debt) || !Array.isArray(base.goals)) throw Object.assign(new Error('plan required'), { statusCode: 400 });
-  const changes = amountChanges(base);
   const input = await gatherPlanInput(sb, monthId);
+  const changes = amountChanges(base, input.plan_month.one_offs);
   const { _written_for, _reworked_at, last_month, ...decided } = base;
 
   const { data, run } = await askClaude('rework', {
@@ -871,7 +885,7 @@ export async function reworkPlan(sb, monthId, edited) {
     notes: out.notes ?? base.notes,
   };
   const now = new Date().toISOString();
-  plan._written_for = writtenFor(plan);
+  plan._written_for = writtenFor(plan, input.plan_month.one_offs);
   plan._reworked_at = now;
   const { error } = await sb.from('month_plans').update({ plan, updated_at: now, input: { ...(row.input || {}), _rework_run: run } }).eq('id', row.id);
   if (error) throw error;

@@ -34,6 +34,13 @@ const ch = mod.amountChanges(edited);
 check(ch.length === 3, 'three changes found: ' + ch.map((c) => c.what + ' ' + c.was + '→' + c.now).join('; '));
 check(mod.amountChanges(original).length === 0, 'no changes on the plan as written');
 check(mod.amountChanges({ ...edited, _written_for: undefined }) === null, 'a plan with no record gives null');
+{
+  const p = JSON.parse(JSON.stringify(original));
+  p._written_for = mod.writtenFor(p, [{ id: 1, description: 'Car Service', amount: 350 }, { id: 6, description: 'Payment towards SA Trip (from the plan)', amount: 250 }]);
+  const oc = mod.amountChanges(p, [{ id: 1, description: '2 x tyres', amount: 145 }, { id: 6, description: 'Payment towards SA Trip (from the plan)', amount: 250 }]);
+  check(oc.length === 1 && oc[0].was === 350 && oc[0].now === 145, 'an edited one-off is a change; the plan\'s own goal payments are not: ' + JSON.stringify(oc));
+  check(mod.amountChanges(p).length === 0, 'one-offs not compared when not given');
+}
 
 // Pretend Claude: new words, but it tries to put the old amounts back and to drop a debt.
 let sentBody = null;

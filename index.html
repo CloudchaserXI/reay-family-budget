@@ -1401,6 +1401,18 @@ function Banking({d,session}){
   const isOneoffPick=v=>typeof v==='string'&&v.startsWith('o:');
   const confirmMapping=m=>{const picked=pickedFor(m);if(isOneoffPick(picked)){decide(m,{oneoffId:parseInt(picked.slice(2),10),confirmed:true,ignored:false,learn:false});return;}const itemId=picked;if(!itemId){setError('Choose a budget line for "'+m.tx.description+'" before confirming.');return;}const goalId=goalFor[m.id]!==undefined?goalFor[m.id]:(m.goal_id||null);decide(m,{itemId,oneoffId:null,confirmed:true,ignored:false,goalId});};
   const skipMapping=m=>decide(m,{ignored:true,confirmed:false});
+  // Split one bank payment into parts (a transfer that pays two goal payments, a shop that is partly Christmas):
+  // each part then waits here to be filed on its own.
+  const[splitFor,setSplitFor]=useState(null);const[splitText,setSplitText]=useState('');
+  const splitParts=t=>String(t||'').split(/[,+\s]+/).map(x=>parseFloat(x.replace(/[£]/g,''))).filter(x=>Number.isFinite(x)&&x>0);
+  const doSplit=async m=>{
+    if(demoMode){setError('Splitting needs a real sign-in.');return;}
+    const parts=splitParts(splitText);setBusyId(m.id);setError('');
+    try{const res=await fetch('/api/ob-confirm',{method:'POST',headers:{Authorization:'Bearer '+session.access_token,'Content-Type':'application/json'},body:JSON.stringify({action:'split',mappingId:m.id,parts})});const data=await res.json();if(!res.ok)throw new Error(data.error||'Split failed');setSplitFor(null);setSplitText('');await refresh();}
+    catch(err){setError(err.message);}finally{setBusyId(null);}
+  };
+  // A part of a split payment says what the whole was.
+  const splitNote=t=>{if(!t)return '';const whole=t.split_total!=null?t.split_total:(t.split_of!=null?txnsToUse.find(x=>x.id===t.split_of)?.split_total:null);return whole!=null?' · part of '+gbp2(Math.abs(parseFloat(whole)||0)):'';};
   const pendingMappings=mapsToUse.filter(m=>!m.confirmed&&!m.ignored);
   // Confirmed lines are shown one budget month at a time, so a line's total never mixes two months.
   const[confMonth,setConfMonth]=useState(null);
@@ -1483,7 +1495,7 @@ function Banking({d,session}){
             React.createElement('div',{className:'flex justify-between items-start mb-3'},
               React.createElement('div',{className:'flex-1'},
                 React.createElement('p',{className:'font-medium text-slate-800'},m.tx.description),
-                React.createElement('p',{className:'text-xs text-slate-500 mt-1'},fmtDate(m.tx.transaction_date)+(cardOf(m.tx)?' · on '+cardOf(m.tx)+(m.tx.amount>0?' · refund: file it on the line the purchase was on':''):(m.tx.amount>0?' · money in':'')))
+                React.createElement('p',{className:'text-xs text-slate-500 mt-1'},fmtDate(m.tx.transaction_date)+splitNote(m.tx)+(cardOf(m.tx)?' · on '+cardOf(m.tx)+(m.tx.amount>0?' · refund: file it on the line the purchase was on':''):(m.tx.amount>0?' · money in':'')))
               ),
               React.createElement('p',{className:`font-bold ml-3 ${m.tx.amount>0?'text-emerald-700':'text-slate-800'}`},gbp2(m.tx.amount))
             ),
@@ -1491,8 +1503,16 @@ function Banking({d,session}){
               lineSelect(m),
               m.tx.amount<0?(isOneoffPick(pickedFor(m))?React.createElement('span',{className:'text-xs text-slate-400'},'counted once, as the one-off'):goalSelect(m)):React.createElement('span'),
               React.createElement('button',{onClick:()=>confirmMapping(m),disabled:busyId===m.id,className:'bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-emerald-700 border border-emerald-200 px-4 py-1.5 rounded-lg text-xs font-medium transition-colors'},busyId===m.id?'Saving…':'✓ Confirm'),
-              React.createElement('button',{onClick:()=>skipMapping(m),disabled:busyId===m.id,className:'bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-600 border border-slate-300 px-4 py-1.5 rounded-lg text-xs font-medium transition-colors'},'Skip')
+              React.createElement('button',{onClick:()=>skipMapping(m),disabled:busyId===m.id,className:'bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-600 border border-slate-300 px-4 py-1.5 rounded-lg text-xs font-medium transition-colors'},'Skip'),
+              React.createElement('button',{onClick:()=>{setSplitFor(splitFor===m.id?null:m.id);setSplitText('');},disabled:busyId===m.id,title:'Split this payment into parts, each filed on its own',className:'text-xs text-slate-500 hover:text-navy-800 hover:underline px-1'},'Split')
             ),
+            splitFor===m.id&&(()=>{const whole=Math.abs(parseFloat(m.tx.amount)||0);const parts=splitParts(splitText);const sum=parts.reduce((a,b)=>a+b,0);const ok=parts.length>=2&&Math.abs(sum-whole)<0.005;
+              return React.createElement('div',{className:'mt-2 flex flex-wrap items-center gap-2 bg-slate-50 border border-slate-200 rounded-lg p-3 text-xs'},
+                React.createElement('span',{className:'text-slate-600'},'Split '+gbp2(whole)+' into'),
+                React.createElement('input',{value:splitText,onChange:e=>setSplitText(e.target.value),placeholder:'e.g. 300, 250',className:'border border-slate-300 rounded-lg px-2 py-1.5 text-sm w-40'}),
+                React.createElement('span',{className:ok?'text-emerald-700':'text-slate-400'},parts.length?(ok?'adds up':(sum<whole?gbp2(whole-sum)+' still to place':gbp2(sum-whole)+' too much')):'two or more amounts'),
+                React.createElement('button',{onClick:()=>doSplit(m),disabled:!ok||busyId===m.id,className:'bg-navy-800 text-white px-3 py-1.5 rounded-lg disabled:opacity-40'},'Split'),
+                React.createElement('button',{onClick:()=>setSplitFor(null),className:'text-slate-500 px-2'},'Cancel'));})(),
             newLineFor===m.id&&React.createElement('div',{className:'mt-2 grid grid-cols-2 sm:grid-cols-4 gap-2 items-end bg-slate-50 border border-slate-200 rounded-lg p-3'},
               React.createElement('div',{className:'col-span-2 sm:col-span-1'},React.createElement('label',{className:'block text-xs text-slate-500 mb-1'},'New line name'),React.createElement('input',{value:newLine.name,onChange:e=>setNewLine({...newLine,name:e.target.value}),placeholder:'Takeaways',autoFocus:true,className:'w-full border border-slate-300 rounded-lg px-2 py-1.5 text-sm'})),
               React.createElement('div',null,React.createElement('label',{className:'block text-xs text-slate-500 mb-1'},'Category'),React.createElement('select',{value:newLine.category_id,onChange:e=>setNewLine({...newLine,category_id:e.target.value}),className:'w-full border border-slate-300 rounded-lg px-2 py-1.5 text-sm bg-white'},...categories.map(c=>React.createElement('option',{key:c.id,value:c.id},c.name)))),
@@ -1509,7 +1529,7 @@ function Banking({d,session}){
           React.createElement('div',{className:'flex justify-between mb-2'},React.createElement('p',{className:'font-semibold text-slate-700'},itemId==='oneoffs'?'One-offs (not counted as day-to-day)':lineName(itemId)),React.createElement('p',{className:'font-semibold text-slate-700'},gbp2(txns.reduce((s,t)=>s+Math.abs(t.tx.amount),0)))),
           React.createElement('div',{className:'space-y-1 text-sm'},
             ...txns.map(t=>React.createElement('div',{key:t.id,className:'flex justify-between items-center text-slate-600 gap-3'},
-              React.createElement('span',{className:'truncate'},fmtDate(t.tx.transaction_date)+' · '+t.tx.description+(cardOf(t.tx)?' · on '+cardOf(t.tx):'')+(t.oneoff_id?' → '+((d.oneoffs||[]).find(o=>o.id===t.oneoff_id)?.description||'one-off'):'')),
+              React.createElement('span',{className:'truncate'},fmtDate(t.tx.transaction_date)+' · '+t.tx.description+splitNote(t.tx)+(cardOf(t.tx)?' · on '+cardOf(t.tx):'')+(t.oneoff_id?' → '+((d.oneoffs||[]).find(o=>o.id===t.oneoff_id)?.description||'one-off'):'')),
               React.createElement('span',{className:'flex items-center gap-3 shrink-0'},React.createElement('span',{className:'font-medium'},gbp2(t.tx.amount)),React.createElement('button',{onClick:()=>decide(t,{confirmed:false}),disabled:busyId===t.id,className:'text-xs text-slate-400 hover:text-red-600'},'undo'))
             ))
           )
@@ -1578,6 +1598,11 @@ function Plan({d,session}){
       if(!!c.skip!==!!o.skip)out.push({what:c.name+' budget change',was:o.skip?'kept as it is':'used',now:c.skip?'kept as it is':'used'});
       else if(!c.skip&&m(c.proposed)!==m(o.proposed))out.push({what:c.name+' figure',was:m(o.proposed),now:m(c.proposed)});
       if(!c.skip&&(c.scope||null)!==(o.scope||null))out.push({what:c.name+' change applies',was:o.scope==='this_month'?'this month only':'from now on',now:c.scope==='this_month'?'this month only':'from now on'});}
+    if(w.oneoffs&&selectedMonth){const own=oneoffs.filter(x=>x.month_id===selectedMonth.id&&!/^Payment towards .* \(from the plan\)$/.test(x.description||''));
+      for(const id in w.oneoffs){const o=w.oneoffs[id];const cur=own.find(x=>String(x.id)===String(id));
+        if(!cur)out.push({what:'One-off '+o.d,was:m(o.a),now:'removed'});
+        else if(m(cur.amount)!==m(o.a)||(cur.description||'')!==(o.d||''))out.push({what:'One-off '+o.d+((cur.description||'')!==(o.d||'')?' (now '+cur.description+')':''),was:m(o.a),now:m(cur.amount)});}
+      for(const x of own)if(!(String(x.id) in w.oneoffs))out.push({what:'New one-off '+x.description,was:'none',now:m(x.amount)});}
     return out;};
   const changed=planChanges(draft)||[];
   // Claude rewrites the words and the three bottom figures around the household's amounts; the amounts stay as set.
@@ -1618,7 +1643,19 @@ function Plan({d,session}){
   const monthOneoffs=selectedMonth?oneoffs.filter(o=>o.month_id===selectedMonth.id):[];
   const saveOneoff=async()=>{
     if(!oneoffForm?.description?.trim()||!selectedMonth)return;setSavingOneoff(true);
-    await sb.from('month_oneoffs').insert({month_id:selectedMonth.id,description:oneoffForm.description.trim(),amount:parseFloat(oneoffForm.amount)||0,goal_id:oneoffForm.goal_id?parseInt(oneoffForm.goal_id,10):null});
+    const amount=parseFloat(oneoffForm.amount)||0;const goal_id=oneoffForm.goal_id?parseInt(oneoffForm.goal_id,10):null;
+    if(oneoffForm.id){
+      // Editing: a one-off ticked paid by hand has moved its goal by its amount, so the goal follows the change; one
+      // with bank lines is paid once they cover the new amount.
+      const o=oneoffs.find(x=>x.id===oneoffForm.id);
+      if(o){
+        if(o.goal_applied&&o.goal_id!==goal_id){alert('This one-off is ticked paid and has moved its goal. Untick it first, then change the goal.');setSavingOneoff(false);return;}
+        const patch={description:oneoffForm.description.trim(),amount,goal_id};
+        const linked=(oneoffLines[o.id]||[]).reduce((t,x)=>t+x.amount,0);if(linked>0)patch.paid=linked>=amount-0.5;
+        await sb.from('month_oneoffs').update(patch).eq('id',o.id);
+        if(o.goal_applied&&o.goal_id){const g=goals.find(x=>x.id===o.goal_id);const delta=amount-(parseFloat(o.amount)||0);if(g&&Math.abs(delta)>0.004){const sign=(g.goal_type||'save')==='spend'?1:-1;await sb.from('budget_goals').update({current_amount:Math.max(0,(parseFloat(g.current_amount)||0)+sign*delta)}).eq('id',g.id);}}
+      }
+    }else await sb.from('month_oneoffs').insert({month_id:selectedMonth.id,description:oneoffForm.description.trim(),amount,goal_id});
     await refresh();setSavingOneoff(false);setOneoffForm(null);
   };
   // Paying a one-off that is linked to a goal spends that goal's savings, once; un-ticking gives it back.
@@ -1756,13 +1793,14 @@ function Plan({d,session}){
         React.createElement('div',{className:'flex-1'},React.createElement('p',{className:`text-sm ${o.paid?'line-through text-slate-400':'text-slate-800'}`},o.description),React.createElement('p',{className:'text-xs text-slate-500'},g?(((g.goal_type||'save')==='spend'?'Payment towards ':'Paid from savings of ')+(g.emoji?g.emoji+' ':'')+g.name):'From this month\'s income'),
           (oneoffLines[o.id]||[]).length>0&&React.createElement('p',{className:'text-xs text-emerald-700 mt-0.5'},'From the bank: '+oneoffLines[o.id].map(x=>gbp2(x.amount)+' on '+shortDate(x.tx.transaction_date)+' ('+x.tx.description+')').join(', '))),
         (()=>{const l=(oneoffLines[o.id]||[]).reduce((t,x)=>t+x.amount,0);const a=parseFloat(o.amount)||0;return React.createElement('span',{className:'text-sm font-medium text-slate-800 text-right'},l>0?gbp2(l):gbp2(a),l>0&&Math.abs(l-a)>0.5&&React.createElement('span',{className:'block text-[10px] font-normal text-slate-400'},(o.paid?'planned ':'of ')+gbp2(a)+(!o.paid&&a>l?' · '+gbp2(a-l)+' to go':'')));})(),
+        React.createElement('button',{onClick:()=>setOneoffForm({id:o.id,description:o.description||'',amount:String(o.amount??''),goal_id:o.goal_id?String(o.goal_id):''}),className:'text-xs text-slate-400 hover:text-navy-800'},'edit'),
         React.createElement('button',{onClick:()=>removeOneoff(o.id),className:'text-xs text-slate-400 hover:text-red-600'},'remove'));})),
       monthOneoffs.length>0&&React.createElement('p',{className:'text-xs text-slate-400 mb-3'},(()=>{const inc=o=>{if(!o.goal_id)return true;const g=goals.find(x=>x.id===o.goal_id);return !g||(g.goal_type||'save')==='spend';};return 'From income this month: '+gbp(monthOneoffs.filter(inc).reduce((s,o)=>s+(parseFloat(o.amount)||0),0))+' · from savings: '+gbp(monthOneoffs.filter(o=>!inc(o)).reduce((s,o)=>s+(parseFloat(o.amount)||0),0));})()),
       oneoffForm?React.createElement('div',{className:'grid grid-cols-2 sm:grid-cols-4 gap-2 items-end bg-slate-50 border border-slate-200 rounded-lg p-3'},
         React.createElement('div',{className:'col-span-2 sm:col-span-1'},React.createElement('label',{className:'block text-xs text-slate-500 mb-1'},'What'),React.createElement('input',{value:oneoffForm.description,onChange:e=>setOneoffForm({...oneoffForm,description:e.target.value}),placeholder:'Car service',className:'w-full border border-slate-300 rounded-lg px-2 py-1.5 text-sm'})),
         React.createElement('div',null,React.createElement('label',{className:'block text-xs text-slate-500 mb-1'},'Amount £'),React.createElement('input',{type:'number',step:'0.01',value:oneoffForm.amount,onChange:e=>setOneoffForm({...oneoffForm,amount:e.target.value}),className:'w-full border border-slate-300 rounded-lg px-2 py-1.5 text-sm'})),
         React.createElement('div',null,React.createElement('label',{className:'block text-xs text-slate-500 mb-1'},'Paid from'),React.createElement('select',{value:oneoffForm.goal_id,onChange:e=>setOneoffForm({...oneoffForm,goal_id:e.target.value}),className:'w-full border border-slate-300 rounded-lg px-2 py-1.5 text-sm bg-white'},React.createElement('option',{value:''},'This month\'s income'),...goals.filter(g=>g.is_active!==false).map(g=>React.createElement('option',{key:g.id,value:g.id},((g.goal_type||'save')==='spend'?'Towards ':'From savings of ')+(g.emoji?g.emoji+' ':'')+g.name)))),
-        React.createElement('div',{className:'flex gap-2 col-span-2 sm:col-span-4 sm:justify-end'},React.createElement('button',{onClick:()=>setOneoffForm(null),className:'text-sm text-slate-500 px-3 py-1.5'},'Cancel'),React.createElement('button',{onClick:saveOneoff,disabled:savingOneoff,className:'bg-navy-800 text-white text-sm px-4 py-1.5 rounded-lg disabled:opacity-50'},savingOneoff?'Saving…':'Add'))
+        React.createElement('div',{className:'flex gap-2 col-span-2 sm:col-span-4 sm:justify-end'},React.createElement('button',{onClick:()=>setOneoffForm(null),className:'text-sm text-slate-500 px-3 py-1.5'},'Cancel'),React.createElement('button',{onClick:saveOneoff,disabled:savingOneoff,className:'bg-navy-800 text-white text-sm px-4 py-1.5 rounded-lg disabled:opacity-50'},savingOneoff?'Saving…':(oneoffForm.id?'Save':'Add')))
       ):React.createElement('button',{onClick:()=>setOneoffForm({description:'',amount:'',goal_id:''}),className:'text-sm font-medium text-navy-800 hover:underline'},'+ Add a one-off')
     )),
     !draft&&!generating&&React.createElement('div',{className:'bg-slate-50 border border-slate-200 rounded-lg p-6 text-sm text-slate-600 space-y-2'},

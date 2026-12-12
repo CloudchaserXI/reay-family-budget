@@ -2,6 +2,7 @@ import { createSupabase, verifyUser, monthIdFor, ensureMonthsThrough, dropAlread
 import { parseStatementCsv } from './_statement.js';
 import { categoriseTransactions } from './_categorise.js';
 import { fileCardPayments, cardUidsFor } from './_lunchflow.js';
+import { fileGoalPayments } from './_decide.js';
 
 // Imports a bank statement CSV (Lloyds Banking Group export: Lloyds, Halifax, Bank of Scotland) for the signed-in user:
 // parse → drop lines before the chosen cut-off or before the first budget
@@ -122,6 +123,7 @@ export default async function handler(req, res) {
       summary.remaining = result.remaining;
       summary.warnings.push(...result.errors);
     }
+    summary.goalPaymentsFiled = await fileGoalPayments(sb, userId);
 
     res.json(summary);
   } catch (err) {
@@ -147,8 +149,8 @@ async function matchRemaining(sb, userId) {
   // Money a card received is skipped, exactly as the daily pull does it.
   const waiting = (txs || []).filter((t) => !mappedIds.has(t.id) && monthIdFor(months || [], t.transaction_date));
   const unmapped = await fileCardPayments(sb, { userId, transactions: waiting, months: months || [], cardUids: await cardUidsFor(sb, userId) });
-  const summary = { continued: true, toCategorise: unmapped.length, mapped: 0, autoConfirmed: 0, byRule: 0, ignored: 0, pending: 0, remaining: 0, warnings: [] };
-  if (!unmapped.length) return summary;
+  const summary = { continued: true, toCategorise: unmapped.length, mapped: 0, autoConfirmed: 0, byRule: 0, ignored: 0, pending: 0, remaining: 0, warnings: [], goalPaymentsFiled: 0 };
+  if (!unmapped.length) { summary.goalPaymentsFiled = await fileGoalPayments(sb, userId); return summary; }
   const { data: items } = await sb.from('budget_items').select('id, name, category_id').eq('is_active', true);
   const result = await categoriseTransactions(sb, { transactions: unmapped, items: items || [], months: months || [], userId }, { maxBatches: MAX_BATCHES });
   Object.assign(summary, {
@@ -160,5 +162,6 @@ async function matchRemaining(sb, userId) {
     remaining: result.remaining,
     warnings: result.errors,
   });
+  summary.goalPaymentsFiled = await fileGoalPayments(sb, userId);
   return summary;
 }
