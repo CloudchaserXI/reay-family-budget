@@ -141,7 +141,8 @@ export async function fileCardPayments(sb, { userId, transactions, months, cardU
 // are filed on budget lines like any other spending; the money it receives is skipped later by fileCardPayments),
 // balances for both, and card balances onto their linked debts. Each account keeps its own "read up to" date, so a
 // bank that is unavailable for a few days is caught up later without a gap. A card is read from `cardFrom` (the start
-// of the budget month in progress) the first time.
+// of the budget month in progress) the first time. An account given `backfill_from` (a date, set on the stored account)
+// is read once from that date, to bring in older history; the lines already held are skipped and the field is cleared.
 // Returns { keyProblem, transactions, details, fromDate, problems[], balances, cardsUpdated, signCheck }.
 export async function pullLunchFlow(sb, connection, { userId, fromDefault, cardFrom }) {
   const out = { keyProblem: null, transactions: [], details: [], fromDate: fromDefault, problems: [], balances: 0, cardsUpdated: 0, signCheck: null, unassigned: 0 };
@@ -166,7 +167,8 @@ export async function pullLunchFlow(sb, connection, { userId, fromDefault, cardF
 
     const isCard = acc.role === 'card';
     if (acc.role === 'current' || isCard) {
-      const from = acc.read_to ? minusDays(acc.read_to, 3) : isCard ? (cardFrom || fromDefault) : fromDefault;
+      const backfill = /^\d{4}-\d{2}-\d{2}$/.test(acc.backfill_from || '') ? acc.backfill_from : null;
+      const from = backfill || (acc.read_to ? minusDays(acc.read_to, 3) : isCard ? (cardFrom || fromDefault) : fromDefault);
       if (!isCard && from < out.fromDate) out.fromDate = from; // fromDate is where statement lines are compared from
       const r = await lf(`/accounts/${encodeURIComponent(acc.uid)}/transactions?from=${from}&to=${today}`);
       if (!r.ok) {
@@ -203,6 +205,7 @@ export async function pullLunchFlow(sb, connection, { userId, fromDefault, cardF
         if (acc.reverse_amounts === true) rows = rows.map((t) => ({ ...t, amount: -t.amount }));
         out.transactions.push(...rows);
         acc.read_to = today;
+        if (backfill) { delete acc.backfill_from; acc.backfilled_from = backfill; }
       }
     }
 

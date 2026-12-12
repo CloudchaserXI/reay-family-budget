@@ -323,6 +323,17 @@ check('purchases and the refund go on to be matched', globalThis.__categorised =
 check('each card remembers how far it has been read', db.ob_connections[0].accounts.find((a) => a.uid === '102').read_to === '2026-12-01' && db.ob_connections[0].accounts.find((a) => a.uid === '102').reverse_amounts === false);
 r = await call(pull);
 check('pulling again brings no card line in twice', r.totalPulled === 0 && r.cardLines === 0 && r.cardPaymentsSkipped === 0, JSON.stringify({ pulled: r.totalPulled, skipped: r.cardPaymentsSkipped }));
+// a one-time read further back for one card: from the date given, once, with nothing held already brought in twice
+db.ob_connections[0].accounts.find((a) => a.uid === '102').backfill_from = '2026-11-15';
+LF.calls = [];
+r = await call(pull);
+const acc102 = db.ob_connections[0].accounts.find((a) => a.uid === '102');
+const pids = db.ob_transactions.map((t) => t.provider_transaction_id);
+check('a card given backfill_from is read once from that date, then the field is cleared', LF.calls.some((c) => c.startsWith('/accounts/102/transactions?from=2026-11-15')) && !LF.calls.some((c) => c.startsWith('/accounts/104/transactions?from=2026-11-15')) && acc102.backfill_from === undefined && acc102.backfilled_from === '2026-11-15', JSON.stringify(LF.calls));
+check('the older line comes in; nothing held comes in twice', !!cardLine('c3') && r.totalPulled === 1 && new Set(pids).size === pids.length, JSON.stringify({ pulled: r.totalPulled }));
+LF.calls = [];
+r = await call(pull);
+check('the next pull reads from where it left off again', LF.calls.some((c) => c.startsWith('/accounts/102/transactions?from=2026-11-28')) && r.totalPulled === 0, JSON.stringify(LF.calls.filter((c) => c.includes('/102/'))));
 // a card whose amounts arrive the other way round: its payment shows as a debit and its purchases as credits
 db = fresh();
 await call(status, { body: { action: 'lf-save', accounts: roles } });
