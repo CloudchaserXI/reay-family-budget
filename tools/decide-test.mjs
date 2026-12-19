@@ -4,6 +4,7 @@
 import { decide, splitLine, fileGoalPayments } from '../api/_decide.js';
 import { dropAlreadyHeld } from '../api/_enablebanking.js';
 import { categoriseTransactions } from '../api/_categorise.js';
+import { gatherPlanInput } from '../api/_plan.js';
 
 let pass = 0, fail = 0;
 const check = (ok, what) => { if (ok) { pass++; console.log('PASS ' + what); } else { fail++; console.log('FAIL ' + what); } };
@@ -215,6 +216,32 @@ const seed = {
   e.db.budget_months.push({ id: 7, month_label: 'January 2027', month_date: '2027-01-01', start_date: '2026-12-24' });
   await file(e, [16]);
   check(labelOf(e, 16) === 'January 2027' && e.db.budget_months.length === 3, 'pay on 24 Dec is January by date, and no extra month is made');
+}
+
+// 6. What January's plan is told when both pays came early and December ran £200 into them.
+{
+  const RealDate = Date; const now = RealDate.parse('2026-12-24T12:00:00Z');
+  globalThis.Date = class extends RealDate { constructor(...a) { if (a.length) super(...a); else super(now); } static now() { return now; } };
+  const tx = (id, d, desc, amount) => ({ id, user_id: U, account_id: 'cur', transaction_date: d, description: desc, amount });
+  const map = (id, month_id, item_id) => ({ id, user_id: U, transaction_id: id, month_id, item_id, confirmed: true, ignored: false, oneoff_id: null });
+  const p = makeDb({
+    budget_months: [{ id: 5, month_label: 'December 2026', month_date: '2026-12-01', start_date: '2026-11-25' }, { id: 7, month_label: 'January 2027', month_date: '2027-01-01', start_date: '2026-12-24' }],
+    budget_categories: [{ id: 1, name: 'Income' }, { id: 2, name: 'Fixed' }, { id: 3, name: 'Variable' }, { id: 5, name: 'Savings & debt' }],
+    budget_items: [{ id: 1, name: 'Jarryd', category_id: 1, budget_amount: 4000, is_active: true }, { id: 2, name: 'Charlie', category_id: 1, budget_amount: 4000, is_active: true }, { id: 10, name: 'Mortgage', category_id: 2, budget_amount: 3000, is_active: true }, { id: 20, name: 'Food', category_id: 3, budget_amount: 2000, is_active: true }],
+    budget_goals: [{ id: 3, name: 'Builder', target_amount: 2000, current_amount: 1000, target_date: '2027-01-30', is_active: true, goal_type: 'spend', pay_by: 'cash', priority: 1 }],
+    ob_connections: [{ id: 1, status: 'connected', accounts: [{ uid: 'cur', cash_account_type: 'CACC', role: 'current', balance: 7800, balance_at: '2026-12-24' }] }],
+    ob_transactions: [tx(1, '2026-11-25', 'SALARIES', 4000), tx(2, '2026-11-30', 'REAY J', 4000), tx(3, '2026-12-10', 'FOOD', -5000), tx(4, '2026-12-19', 'REAY J', 4000), tx(5, '2026-12-22', 'SALARIES', 4000)],
+    ob_transaction_mappings: [map(1, 5, 2), map(2, 5, 1), map(3, 5, 20), map(4, 7, 1), map(5, 7, 2)],
+    month_actuals: [{ month_id: 5, item_id: 1, actual_amount: 4000 }, { month_id: 5, item_id: 2, actual_amount: 4000 }, { month_id: 5, item_id: 20, actual_amount: 5000 }, { month_id: 7, item_id: 1, actual_amount: 4000 }, { month_id: 7, item_id: 2, actual_amount: 4000 }],
+  });
+  const i = await gatherPlanInput(p.sb, 7);
+  globalThis.Date = RealDate;
+  const pos = i.plan_month.position_today, guide = i.spending_allowance_guide;
+  check(i.plan_month.end_date === '2027-01-24' && i.plan_month.days_total === 32, 'January ends on 24 Jan (32 days), though February does not exist yet');
+  check(JSON.stringify(pos.next_pay_after_this_month.map((x) => [x.pay, x.date, x.days_from_today])) === JSON.stringify([['Charlie', '2027-01-25', 32], ['Jarryd', '2027-01-29', 36]]), 'the next pay: Charlie 25 Jan, Jarryd 29 Jan');
+  check(pos.carried_in_from_last_month === -200, 'December used £200 of January\'s pay');
+  check(pos.income_still_expected.length === 0 && i.goals[0].budget_months_that_can_fund_it[0].pay_runs_before_due.every((r) => r.already_in), 'both pays are shown as already in, not due on 31 Dec');
+  check(guide.if_this_month_costs_the_same_as_last.day_to_day_total === 5000 && guide.if_this_month_costs_the_same_as_last.beyond_the_allowance === 5000 - guide.allowance_for_month, 'what a repeat of December would cost past the allowance');
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);
