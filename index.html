@@ -182,6 +182,16 @@ function monthBounds(month){
   const dayNow=today<start?0:Math.min(dayTotal||9999,days(start,today));
   return{start,end,today,dayTotal,dayNow,ended:today>end};
 }
+// The budget month today falls in. Not simply the newest one: the next month can exist before it starts (pay that
+// comes early, or a direct debit that belongs to it).
+function monthInProgress(months){if(!months||!months.length)return null;const today=toISO(new Date());const started=months.filter(m=>(m.start_date||m.month_date)<=today);return started.length?started[started.length-1]:months[months.length-1];}
+// The month after a budget month: its first day and its name, whether or not it exists yet.
+function monthAfter(months,month){const n=months[months.findIndex(m=>m.id===month.id)+1];if(n)return{id:n.id,start:n.start_date||n.month_date,label:n.month_label};
+  const d=new Date(month.month_date+'T00:00:00');return{id:null,start:toISO(closestWorkingDay25(d.getFullYear(),d.getMonth())),label:new Date(d.getFullYear(),d.getMonth()+1,1).toLocaleDateString('en-GB',{month:'long',year:'numeric'})};}
+// Pay that landed before the month it counts for (December's, before Christmas), by the month it counts for.
+function earlyPay(d,month){const{items=[],categories=[],obMappings=[],obTransactions=[]}=d;if(!month)return[];const start=month.start_date||month.month_date;
+  const income=new Map(items.filter(i=>categoryKind(categories.find(c=>c.id===i.category_id)?.name)==='income').map(i=>[i.id,i.name]));
+  return obMappings.filter(m=>m.month_id===month.id&&m.confirmed&&!m.ignored&&income.has(m.item_id)).map(m=>({name:income.get(m.item_id),tx:obTransactions.find(t=>t.id===m.transaction_id)})).filter(x=>x.tx&&parseFloat(x.tx.amount)>0&&x.tx.transaction_date<start).map(x=>({name:x.name,amount:parseFloat(x.tx.amount),date:x.tx.transaction_date}));}
 // Bank lines filed against a one-off (Banking review: "pays for a one-off"), by one-off id. Such a line has no
 // budget line, so it is never also counted as day-to-day spending.
 function oneoffLinkedLines(d){const{obMappings=[],obTransactions=[]}=d;const by={};if(!obMappings.some(m=>m.oneoff_id))return by;const tx=new Map(obTransactions.map(t=>[t.id,t]));
@@ -238,7 +248,7 @@ function computeMonth(d,month){
 function essentialsPerMonth(d,currentMonth){
   const{categories,items,actuals,months=[]}=d;
   const kind=item=>categoryKind(categories.find(c=>c.id===item.category_id)?.name);
-  const closedMonths=months.filter(m=>!currentMonth||m.id!==currentMonth.id);
+  const closedMonths=months.filter(m=>!currentMonth||m.month_date<currentMonth.month_date);
   const closed=closedMonths.map(m=>m.id);
   const lastClosed=closedMonths.length?closedMonths[closedMonths.length-1].id:null;
   const avgActual=item=>{const rows=actuals.filter(a=>a.item_id===item.id&&closed.includes(a.month_id)&&parseFloat(a.actual_amount)>0);return rows.length?rows.reduce((s,a)=>s+parseFloat(a.actual_amount),0)/rows.length:0;};
@@ -423,6 +433,9 @@ function MonthPicture({d,month,go}){
   const commitNet=mm.commitSent-mm.commitBack;
   const commitTotal=Math.max(mm.commitPlan,mm.commitSent)-mm.commitBack;
   const unpaidIncome=mm.incomeLines.filter(l=>l.plan-l.actual>0.5);
+  const after=(d.months||[])[(d.months||[]).findIndex(m=>m.id===month.id)+1];
+  const heldForNext=ended?[]:earlyPay(d,after);const cameEarly=earlyPay(d,month);
+  const payNames=list=>list.map(x=>x.name+' '+gbp(x.amount)+' on '+shortDate(x.date)).join(', ');
   const parts=[
     {k:'bills',label:'Bills',to:'budget',total:mm.fixedExpected,done:mm.fixedActual,verb:'paid',note:fc.unpaid>0?fc.unpaid+' still to go out':'all gone out'},
     {k:'cards',label:'Cards & savings',to:'plan',total:commitTotal,done:commitNet,verb:'sent',note:!mm.planned?'no plan yet: set when the plan is confirmed':(commitTotal-commitNet>0.5?gbp(commitTotal-commitNet)+' still to send':'all sent')},
@@ -448,6 +461,8 @@ function MonthPicture({d,month,go}){
           (!started?'The month has not started yet':
           ((mm.left>0&&daysLeft>0?gbp(mm.left/daysLeft)+' a day for the next '+daysLeft+' day'+(daysLeft===1?'':'s')+' · ':'')+'day '+b.dayNow+' of '+b.dayTotal)))),
       React.createElement('div',{className:'text-sm text-blue-200 max-w-md sm:text-right space-y-0.5'},
+        heldForNext.length>0&&React.createElement('p',{className:'text-amber-200'},gbp(heldForNext.reduce((t,x)=>t+x.amount,0))+' of '+after.month_label+'’s pay is already in the account ('+payNames(heldForNext)+'). It is kept for that month and is not counted here, so the bank balance looks better than this month really is.'),
+        cameEarly.length>0&&React.createElement('p',null,'Pay for this month that came early: '+payNames(cameEarly)+'.'),
         !ended&&planRow&&planRow.status==='confirmed'&&(parseFloat(plan?.expected_on_cards)||0)>0&&React.createElement('p',{className:'text-amber-200'},'The plan expects about '+gbp(plan.expected_on_cards)+' more of this month’s spending to go on the cards.'),
         mm.onCards>0.5&&React.createElement('p',null,gbp(mm.onCards)+' of this month’s spending went on the cards. It is counted here like any other spending and is still owed to the cards.'),
         !ended&&!planRow&&React.createElement('p',{className:'text-amber-200'},'No plan yet this month, so nothing is set aside for cards or savings.'),
@@ -465,7 +480,7 @@ function MonthPicture({d,month,go}){
 
 function Dashboard({d,go}){
   const{items,months,goals=[],debts=[],obMappings=[],obTransactions=[],plans=[],oneoffs=[]}=d;
-  const month=months.length>0?months[months.length-1]:null;
+  const month=monthInProgress(months);
   const mm=computeMonth(d,month);const b=monthBounds(month);
   const planRow=month?plans.find(p=>p.month_id===month.id):null;const plan=planRow?.plan||null;const confirmed=planRow?.status==='confirmed';
   const fc=month?fixedCheck(d,month):{missing:[],changed:[],unpaid:0};
@@ -845,7 +860,9 @@ function Budget({d,session}){
 
 // ── History ───────────────────────────────────────────────────────────────────
 function History({d}){
-  const{categories,items,months,actuals,monthBudgets,adhocList}=d;
+  const{categories,items,actuals,monthBudgets,adhocList}=d;
+  // Only months that have begun: the next one can exist early, with nothing spent in it.
+  const months=d.months.filter(m=>(m.start_date||m.month_date)<=toISO(new Date()));
   const expenseCats=categories.filter(c=>c.name!=='Income');
   const incomeCats=categories.filter(c=>c.name==='Income');
   const getBudgetForMonth=(mId,iId)=>{const mb=monthBudgets.find(b=>b.month_id===mId&&b.item_id===iId);if(mb)return parseFloat(mb.budget_amount);const it=items.find(i=>i.id===iId);return it?parseFloat(it.budget_amount):0;};
@@ -979,7 +996,7 @@ function AISavingsPanel({d}){
 }
 function Goals({d}){
   const{goals,refresh}=d;
-  const latestMonthG=(d.months||[]).length?d.months[d.months.length-1]:null;
+  const latestMonthG=monthInProgress(d.months);
   const essAll=essentialsPerMonth(d,latestMonthG);const ess=essAll.total;const essLines=essAll.lines;
   const[showNew,setShowNew]=useState(false);
   const[editingId,setEditingId]=useState(null);
@@ -1399,7 +1416,23 @@ function Banking({d,session}){
     ...(d.goals||[]).filter(g=>g.is_active!==false).map(g=>React.createElement('option',{key:g.id,value:g.id},((g.goal_type||'save')==='spend'?'towards ':'from ')+(g.emoji?g.emoji+' ':'')+g.name)));
   const pickedFor=m=>assign[m.id]!==undefined?assign[m.id]:(m.oneoff_id?'o:'+m.oneoff_id:m.item_id);
   const isOneoffPick=v=>typeof v==='string'&&v.startsWith('o:');
-  const confirmMapping=m=>{const picked=pickedFor(m);if(isOneoffPick(picked)){decide(m,{oneoffId:parseInt(picked.slice(2),10),confirmed:true,ignored:false,learn:false});return;}const itemId=picked;if(!itemId){setError('Choose a budget line for "'+m.tx.description+'" before confirming.');return;}const goalId=goalFor[m.id]!==undefined?goalFor[m.id]:(m.goal_id||null);decide(m,{itemId,oneoffId:null,confirmed:true,ignored:false,goalId});};
+  // Which budget month a pay credit counts for. Offered for money in on an Income line in the last 14 days of a month
+  // (or one already moved). What is picked by default matches the server's own rule (earlyPayMonth): pay-sized, on a
+  // line that already has this month's pay.
+  const[payMonth,setPayMonth]=useState({});
+  const payMonthInfo=(m,itemId)=>{
+    if(demoMode||!m.tx||!(m.tx.amount>0)||!itemId||isOneoffPick(itemId)||!(months||[]).length)return null;
+    const it=items.find(i=>i.id==itemId);if(!it||categoryKind(categories.find(c=>c.id===it.category_id)?.name)!=='income')return null;
+    const own=[...months].reverse().find(x=>monthStart(x)<=m.tx.transaction_date);if(!own)return null;const next=monthAfter(months,own);
+    const movedOn=next.id!=null&&m.month_id===next.id&&m.item_id==itemId;
+    if(!movedOn&&addDaysISO(m.tx.transaction_date,14)<next.start)return null;
+    const usual=parseFloat(it.budget_amount)||0;
+    const early=usual>0&&m.tx.amount>=usual/2&&obMappings.some(x=>x.id!==m.id&&x.month_id===own.id&&x.item_id==itemId&&x.confirmed&&!x.ignored&&(parseFloat(txnsToUse.find(t=>t.id===x.transaction_id)?.amount)||0)>=usual/2);
+    return{own,next,value:m.confirmed?(movedOn?'next':'own'):(payMonth[m.id]||(movedOn||early?'next':'own'))};
+  };
+  const payMonthSelect=(m,itemId,onPick)=>{const p=payMonthInfo(m,itemId);if(!p)return null;return React.createElement('select',{value:p.value,disabled:busyId===m.id,onChange:e=>onPick(e.target.value),title:'Which budget month is this pay for?',className:'border border-slate-300 rounded-lg px-2 py-1 text-xs text-slate-600 bg-white'},React.createElement('option',{value:'own'},'pay for '+p.own.month_label),React.createElement('option',{value:'next'},'pay for '+p.next.label));};
+  const movePay=async(m,month)=>{setBusyId(m.id);setError('');try{await postDecision(m,{month,learn:false});await refresh();}catch(err){setError(err.message);}finally{setBusyId(null);}};
+  const confirmMapping=m=>{const picked=pickedFor(m);if(isOneoffPick(picked)){decide(m,{oneoffId:parseInt(picked.slice(2),10),confirmed:true,ignored:false,learn:false});return;}const itemId=picked;if(!itemId){setError('Choose a budget line for "'+m.tx.description+'" before confirming.');return;}const goalId=goalFor[m.id]!==undefined?goalFor[m.id]:(m.goal_id||null);const pay=payMonthInfo(m,itemId);decide(m,{itemId,oneoffId:null,confirmed:true,ignored:false,goalId,...(pay?{month:pay.value}:{})});};
   const skipMapping=m=>decide(m,{ignored:true,confirmed:false});
   // Split one bank payment into parts (a transfer that pays two goal payments, a shop that is partly Christmas):
   // each part then waits here to be filed on its own.
@@ -1416,7 +1449,7 @@ function Banking({d,session}){
   const pendingMappings=mapsToUse.filter(m=>!m.confirmed&&!m.ignored);
   // Confirmed lines are shown one budget month at a time, so a line's total never mixes two months.
   const[confMonth,setConfMonth]=useState(null);
-  const confMonthId=confMonth??(selectedMonth?.id??(months?.length?months[months.length-1].id:null));
+  const confMonthId=confMonth??(selectedMonth?.id??(monthInProgress(months)?.id??null));
   const confirmedTxns=mapsToUse.filter(m=>m.confirmed&&!m.ignored&&(demoMode||!confMonthId||m.month_id===confMonthId)).map(m=>({...m,tx:txnsToUse.find(t=>t.id===m.transaction_id)})).filter(m=>m.tx);
   const groupByItem=txns=>txns.reduce((acc,t)=>{const key=t.item_id||(t.oneoff_id?'oneoffs':'unmapped');if(!acc[key])acc[key]=[];acc[key].push(t);return acc},{});
   const pendingByItem=groupByItem(pendingMappings.map(m=>({...m,tx:txnsToUse.find(t=>t.id===m.transaction_id)})).filter(m=>m.tx));
@@ -1501,7 +1534,7 @@ function Banking({d,session}){
             ),
             React.createElement('div',{className:'grid grid-cols-1 sm:grid-cols-[1fr_auto_auto_auto] gap-2 items-center'},
               lineSelect(m),
-              m.tx.amount<0?(isOneoffPick(pickedFor(m))?React.createElement('span',{className:'text-xs text-slate-400'},'counted once, as the one-off'):goalSelect(m)):React.createElement('span'),
+              m.tx.amount<0?(isOneoffPick(pickedFor(m))?React.createElement('span',{className:'text-xs text-slate-400'},'counted once, as the one-off'):goalSelect(m)):(payMonthSelect(m,pickedFor(m),v=>setPayMonth({...payMonth,[m.id]:v}))||React.createElement('span')),
               React.createElement('button',{onClick:()=>confirmMapping(m),disabled:busyId===m.id,className:'bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-emerald-700 border border-emerald-200 px-4 py-1.5 rounded-lg text-xs font-medium transition-colors'},busyId===m.id?'Saving…':'✓ Confirm'),
               React.createElement('button',{onClick:()=>skipMapping(m),disabled:busyId===m.id,className:'bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-600 border border-slate-300 px-4 py-1.5 rounded-lg text-xs font-medium transition-colors'},'Skip'),
               React.createElement('button',{onClick:()=>{setSplitFor(splitFor===m.id?null:m.id);setSplitText('');},disabled:busyId===m.id,title:'Split this payment into parts, each filed on its own',className:'text-xs text-slate-500 hover:text-navy-800 hover:underline px-1'},'Split')
@@ -1530,7 +1563,7 @@ function Banking({d,session}){
           React.createElement('div',{className:'space-y-1 text-sm'},
             ...txns.map(t=>React.createElement('div',{key:t.id,className:'flex justify-between items-center text-slate-600 gap-3'},
               React.createElement('span',{className:'truncate'},fmtDate(t.tx.transaction_date)+' · '+t.tx.description+splitNote(t.tx)+(cardOf(t.tx)?' · on '+cardOf(t.tx):'')+(t.oneoff_id?' → '+((d.oneoffs||[]).find(o=>o.id===t.oneoff_id)?.description||'one-off'):'')),
-              React.createElement('span',{className:'flex items-center gap-3 shrink-0'},React.createElement('span',{className:'font-medium'},gbp2(t.tx.amount)),React.createElement('button',{onClick:()=>decide(t,{confirmed:false}),disabled:busyId===t.id,className:'text-xs text-slate-400 hover:text-red-600'},'undo'))
+              React.createElement('span',{className:'flex items-center gap-3 shrink-0'},payMonthSelect(t,t.item_id,v=>movePay(t,v)),React.createElement('span',{className:'font-medium'},gbp2(t.tx.amount)),React.createElement('button',{onClick:()=>decide(t,{confirmed:false}),disabled:busyId===t.id,className:'text-xs text-slate-400 hover:text-red-600'},'undo'))
             ))
           )
         ))
@@ -2001,7 +2034,7 @@ function App(){
   useEffect(()=>{if(session)refresh();else setLoading(false);},[session]);
 
   useEffect(()=>{
-    if(!loading&&months.length>0&&!selectedMonth)setSelectedMonth(months[months.length-1]);
+    if(!loading&&months.length>0&&!selectedMonth)setSelectedMonth(monthInProgress(months));
   },[loading,months]);
 
   if(authLoading)return React.createElement('div',{className:'min-h-screen flex flex-col items-center justify-center gap-4 bg-slate-100'},React.createElement(Spinner),React.createElement('p',{className:'text-slate-500 text-sm'},'Loading…'));

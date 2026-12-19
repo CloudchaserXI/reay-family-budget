@@ -217,6 +217,36 @@ export async function ensureMonthsThrough(sb, dateStr) {
   return months || [];
 }
 
+// The start of the budget month after `month`.
+export function nextMonthStart(months, month) {
+  const i = months.findIndex((m) => m.id === month.id);
+  if (months[i + 1]) return months[i + 1].start_date || months[i + 1].month_date;
+  const d = new Date(month.month_date + 'T00:00:00Z');
+  return paydayFor(d.getUTCFullYear(), d.getUTCMonth());
+}
+
+// Pay that lands early (December's, before Christmas) is the next budget month's pay. A credit on a pay line (an
+// Income line with a standing amount, so not "Other Income") belongs to the next month when all three hold:
+//   - it lands in the last 14 days of its month;
+//   - that month already has this line's pay, from another credit;
+//   - it is pay-sized: at least half the line's standing amount (a top-up or a refund stays where it is).
+// Returns the next month's id (creating the month if needed), or null when the credit stays in its own month.
+export const EARLY_PAY_DAYS = 14;
+export async function earlyPayMonth(sb, { transactionId, itemId, amount, date }) {
+  if (!itemId || !date || !(parseFloat(amount) > 0)) return null;
+  const { data: item } = await sb.from('budget_items').select('budget_amount, budget_categories(name)').eq('id', itemId).maybeSingle();
+  const usual = parseFloat(item?.budget_amount) || 0;
+  if (item?.budget_categories?.name !== 'Income' || usual <= 0 || parseFloat(amount) < usual / 2) return null;
+  const { data: months } = await sb.from('budget_months').select('id, month_label, month_date, start_date').order('month_date', { ascending: true });
+  const own = (months || []).find((m) => m.id === monthIdFor(months, date));
+  if (!own) return null;
+  const nextStart = nextMonthStart(months, own);
+  if (Date.parse(nextStart + 'T00:00:00Z') - Date.parse(date + 'T00:00:00Z') > EARLY_PAY_DAYS * 864e5) return null;
+  const { data: held } = await sb.from('ob_transaction_mappings').select('transaction_id, ob_transactions(amount)').eq('month_id', own.id).eq('item_id', itemId).eq('confirmed', true).eq('ignored', false);
+  if (!(held || []).some((h) => h.transaction_id !== transactionId && (parseFloat(h.ob_transactions?.amount) || 0) >= usual / 2)) return null;
+  return monthIdFor(await ensureMonthsThrough(sb, nextStart), nextStart);
+}
+
 // Picks the budget month a transaction date falls in. Budget months run payday
 // to payday (start_date, about the 25th), so a payment on the 24th belongs to
 // the previous month. `months` must be sorted ascending by month_date. Returns

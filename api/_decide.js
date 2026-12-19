@@ -1,4 +1,4 @@
-import { adjustActual, syncIncomeBudget, settleFixedPeriods } from './_enablebanking.js';
+import { adjustActual, syncIncomeBudget, settleFixedPeriods, earlyPayMonth, ensureMonthsThrough, monthIdFor, nextMonthStart } from './_enablebanking.js';
 import { learnRule, normaliseDescription } from './_categorise.js';
 
 // Deciding what one bank line is, shared by the review clicks (ob-confirm), splitting a line, and filing goal
@@ -8,7 +8,10 @@ import { learnRule, normaliseDescription } from './_categorise.js';
 // oneoffId files the line against a planned one-off instead of a budget line: it is then not counted in any line's
 // actual (the one-off already reserves the money), the one-off is ticked paid once its bank lines cover it, and a goal
 // linked to the one-off moves by the line's amount.
-// mapping: an ob_transaction_mappings row with ob_transactions(amount, description, split_total, split_of).
+// month says which budget month a pay credit counts for: 'own' (the one its date falls in) or 'next' (pay that came
+// early). Left out, pay that lands just before the next payday goes to the next month by itself (earlyPayMonth).
+// mapping: an ob_transaction_mappings row with ob_transactions(id, transaction_date, amount, description, split_total,
+// split_of).
 export async function decide(sb, mapping, body) {
   const itemId = body.itemId !== undefined ? body.itemId : body.item_id;
   const goalId = body.goalId !== undefined ? body.goalId : undefined;
@@ -38,13 +41,9 @@ export async function decide(sb, mapping, body) {
 
   // Which of the lines involved are Income (their month budget follows actuals)?
   const lineIds = [mapping.item_id, next.item_id].filter(Boolean);
-  const [{ error: updateError }, { data: lineRows }] = await Promise.all([
-    sb.from('ob_transaction_mappings').update(next).eq('id', mapping.id),
-    lineIds.length
-      ? sb.from('budget_items').select('id, budget_categories(name)').in('id', lineIds)
-      : Promise.resolve({ data: [] }),
-  ]);
-  if (updateError) throw updateError;
+  const { data: lineRows } = lineIds.length
+    ? await sb.from('budget_items').select('id, budget_amount, budget_categories(name)').in('id', lineIds)
+    : { data: [] };
   const isIncome = (id) => (lineRows || []).some((l) => l.id === id && l.budget_categories?.name === 'Income');
   const isFixed = (id) => (lineRows || []).some((l) => l.id === id && /^fixed/i.test(l.budget_categories?.name || ''));
 
@@ -53,16 +52,40 @@ export async function decide(sb, mapping, body) {
   // lines when that changes, so repeated calls never double count.
   const wasCounted = mapping.confirmed && !mapping.ignored && mapping.item_id;
   const nowCounted = next.confirmed && !next.ignored && next.item_id;
-  const moved = mapping.item_id !== next.item_id;
+
+  // Which month a credit on an Income line counts for.
+  let monthId = mapping.month_id;
+  const credit = parseFloat(tx.amount) > 0 && !!tx.transaction_date;
+  if (body.month === 'next' && !(credit && isIncome(next.item_id))) throw Object.assign(new Error('Only money in on an income line can count for the next month.'), { statusCode: 400 });
+  if (credit && (isIncome(next.item_id) || isIncome(mapping.item_id))) {
+    const { data: months } = await sb.from('budget_months').select('id, month_label, month_date, start_date').order('month_date', { ascending: true });
+    const ownId = monthIdFor(months, tx.transaction_date) || mapping.month_id;
+    if (!isIncome(next.item_id) || body.month === 'own') monthId = ownId;
+    else if (body.month === 'next') {
+      const start = nextMonthStart(months, months.find((m) => m.id === ownId));
+      monthId = monthIdFor(await ensureMonthsThrough(sb, start), start);
+    } else if (nowCounted && (!wasCounted || mapping.item_id !== next.item_id)) {
+      monthId = (await earlyPayMonth(sb, { transactionId: mapping.transaction_id, itemId: next.item_id, amount: tx.amount, date: tx.transaction_date })) || ownId;
+    }
+  }
+  next.month_id = monthId;
+  const moved = mapping.item_id !== next.item_id || mapping.month_id !== monthId;
+  const { error: updateError } = await sb.from('ob_transaction_mappings').update(next).eq('id', mapping.id);
+  if (updateError) throw updateError;
 
   if (wasCounted && (!nowCounted || moved)) {
-    await adjustActual(sb, mapping.month_id, mapping.item_id, -amount);
+    const leftThere = await adjustActual(sb, mapping.month_id, mapping.item_id, -amount);
     if (isIncome(mapping.item_id)) await syncIncomeBudget(sb, mapping.month_id, mapping.item_id, { knownIncome: true });
+    // Pay moved to another month and none left in this one: this month expects its usual amount again.
+    if (isIncome(mapping.item_id) && mapping.month_id !== monthId && !(leftThere > 0)) {
+      const usual = parseFloat((lineRows || []).find((l) => l.id === mapping.item_id)?.budget_amount) || 0;
+      await sb.from('month_budgets').upsert({ month_id: mapping.month_id, item_id: mapping.item_id, budget_amount: usual }, { onConflict: 'month_id,item_id' });
+    }
   }
   if (nowCounted && (!wasCounted || moved)) {
-    await adjustActual(sb, mapping.month_id, next.item_id, amount);
-    if (isIncome(next.item_id)) await syncIncomeBudget(sb, mapping.month_id, next.item_id, { knownIncome: true });
-    if (isFixed(next.item_id)) await settleFixedPeriods(sb, next.item_id, mapping.month_id);
+    await adjustActual(sb, monthId, next.item_id, amount);
+    if (isIncome(next.item_id)) await syncIncomeBudget(sb, monthId, next.item_id, { knownIncome: true });
+    if (isFixed(next.item_id)) await settleFixedPeriods(sb, next.item_id, monthId);
   }
 
   // Spent from a goal: a confirmed debit reduces that goal's saved figure once; undo or re-tag gives it back.

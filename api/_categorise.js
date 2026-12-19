@@ -2,7 +2,7 @@
 // (description -> budget line, or ignore), then asks Claude about whatever is
 // left, stores one mapping per transaction, and rolls confirmed matches into
 // month_actuals once. Used by ob-import (CSV) and ob-pull (API).
-import { adjustActual, monthIdFor, syncIncomeBudget, settleFixedPeriods } from './_enablebanking.js';
+import { adjustActual, monthIdFor, syncIncomeBudget, settleFixedPeriods, earlyPayMonth } from './_enablebanking.js';
 
 export const AUTO_CONFIRM = 0.9;
 const BATCH = 20;
@@ -56,8 +56,10 @@ export async function categoriseTransactions(sb, { transactions, items, months, 
   const rules = new Map((ruleRows || []).map((r) => [r.pattern, r]));
 
   const saveMapping = async (tx, { itemId, confidence, source, confirmed, ignored }) => {
-    const monthId = monthIdFor(months, tx.transaction_date);
+    let monthId = monthIdFor(months, tx.transaction_date);
     if (!monthId) return false; // before the first budget month: leave unmapped
+    // Pay that lands before its payday (Christmas) counts for the month it is meant for.
+    if (itemId && incomeItemIds.has(itemId) && !ignored) monthId = (await earlyPayMonth(sb, { transactionId: tx.id, itemId, amount: tx.amount, date: tx.transaction_date })) || monthId;
     const { error } = await sb.from('ob_transaction_mappings').upsert(
       { transaction_id: tx.id, user_id: userId, item_id: itemId, month_id: monthId, confidence, source, confirmed, ignored },
       { onConflict: 'transaction_id' }

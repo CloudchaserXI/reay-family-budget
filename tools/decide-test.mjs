@@ -3,6 +3,7 @@
 // Usage: node tools/decide-test.mjs
 import { decide, splitLine, fileGoalPayments } from '../api/_decide.js';
 import { dropAlreadyHeld } from '../api/_enablebanking.js';
+import { categoriseTransactions } from '../api/_categorise.js';
 
 let pass = 0, fail = 0;
 const check = (ok, what) => { if (ok) { pass++; console.log('PASS ' + what); } else { fail++; console.log('FAIL ' + what); } };
@@ -34,6 +35,7 @@ function makeDb(seed) {
       in(c, vs) { filters.push((r) => vs.map(String).includes(String(r[c]))); return api; },
       not(c, op, v) { filters.push((r) => r[c] !== null && r[c] !== undefined); return api; },
       gte(c, v) { filters.push((r) => r[c] >= v); return api; },
+      ilike(c, v) { const re = new RegExp('^' + v.replace(/%/g, '.*') + '$', 'i'); filters.push((r) => re.test(r[c] || '')); return api; },
       order() { return api; },
       limit() { return api; },
       update(p) { mode = 'update'; patch = p; return api; },
@@ -144,6 +146,75 @@ const seed = {
   await decide(sb, { ...maps[1], ob_transactions: p2 }, { oneoffId: 1, confirmed: true, ignored: false });
   check(!db.month_oneoffs.find((x) => x.id === 1).paid, '£15 against the £350 car service: not yet paid');
   check(db.ob_descriptor_rules.length === 1, 'filing a part teaches no rule');
+}
+
+// 5. Pay that comes early before Christmas counts for January, whichever way it is filed.
+{
+  const pay = {
+    budget_categories: seed.budget_categories,
+    budget_items: [
+      { id: 1, name: 'Jarryd', category_id: 1, budget_amount: 4200, is_active: true }, { id: 2, name: 'Charlie', category_id: 1, budget_amount: 4350, is_active: true },
+      { id: 3, name: 'Other Income', category_id: 1, budget_amount: 0, is_active: true }, { id: 57, name: 'Misc Spending', category_id: 3, budget_amount: 0, is_active: true },
+    ],
+    budget_months: [{ id: 6, month_label: 'November 2026', month_date: '2026-11-01', start_date: '2026-10-23' }, { id: 5, month_label: 'December 2026', month_date: '2026-12-01', start_date: '2026-11-25' }],
+    ob_transactions: [
+      { id: 1, user_id: U, transaction_date: '2026-11-25', description: 'SALARIES', amount: 4222.48 }, { id: 2, user_id: U, transaction_date: '2026-11-28', description: 'REAY J TRANSFER 28NOV26', amount: 5050 },
+      { id: 10, user_id: U, transaction_date: '2026-12-19', description: 'REAY J TRANSFER 19DEC26 RP1', amount: 5100 }, { id: 11, user_id: U, transaction_date: '2026-12-22', description: 'SALARIES', amount: 4230 },
+      { id: 12, user_id: U, transaction_date: '2026-12-20', description: 'REAY J TRANSFER 20DEC26 RP2', amount: 150 }, { id: 13, user_id: U, transaction_date: '2026-12-02', description: 'REAY J TRANSFER 02DEC26 RP3', amount: 3000 },
+      { id: 14, user_id: U, transaction_date: '2026-12-21', description: 'VINTED', amount: 60 }, { id: 15, user_id: U, transaction_date: '2027-01-29', description: 'REAY J TRANSFER 29JAN27 RP4', amount: 5000 },
+      { id: 16, user_id: U, transaction_date: '2026-12-24', description: 'SALARIES', amount: 4230 },
+    ],
+    ob_transaction_mappings: [
+      { id: 1, user_id: U, transaction_id: 1, month_id: 5, item_id: 2, source: 'rule', confirmed: true, ignored: false }, { id: 2, user_id: U, transaction_id: 2, month_id: 5, item_id: 1, source: 'rule', confirmed: true, ignored: false },
+    ],
+    month_actuals: [{ id: 1, month_id: 5, item_id: 2, actual_amount: 4222.48, manual_amount: 0 }, { id: 2, month_id: 5, item_id: 1, actual_amount: 5050, manual_amount: 0 }],
+    month_budgets: [{ id: 1, month_id: 5, item_id: 2, budget_amount: 4222.48 }, { id: 2, month_id: 5, item_id: 1, budget_amount: 5050 }],
+    ob_descriptor_rules: [{ id: 1, pattern: 'SALARIES', item_id: 2, action: 'map' }, { id: 2, pattern: 'REAY J TRANSFER', item_id: 1, action: 'map' }, { id: 3, pattern: 'VINTED', item_id: 3, action: 'map' }],
+    budget_debts: [],
+  };
+  const file = async (b, ids) => categoriseTransactions(b.sb, { transactions: b.db.ob_transactions.filter((t) => ids.includes(t.id)), items: b.db.budget_items, months: b.db.budget_months.slice(), userId: U });
+  const mapOf = (b, id) => b.db.ob_transaction_mappings.find((m) => m.transaction_id === id);
+  const labelOf = (b, id) => b.db.budget_months.find((m) => m.id === mapOf(b, id).month_id).month_label;
+  const fig = (b, t, label, item) => { const mo = b.db.budget_months.find((m) => m.month_label === label); const r = b.db[t].find((x) => x.month_id === mo.id && x.item_id === item); return r ? Number(t === 'month_actuals' ? r.actual_amount : r.budget_amount) : null; };
+  const full = (b, id) => ({ ...mapOf(b, id), ob_transactions: b.db.ob_transactions.find((t) => t.id === id) });
+
+  const b = makeDb(pay);
+  await file(b, [10, 11, 12, 13, 14]);
+  const jan = b.db.budget_months.find((m) => m.month_label === 'January 2027');
+  check(jan && jan.start_date === '2026-12-24', 'January is created, starting Thu 24 Dec');
+  check(labelOf(b, 10) === 'January 2027' && labelOf(b, 11) === 'January 2027', 'both early pays count for January when filed by rule');
+  check(labelOf(b, 12) === 'December 2026', 'a £150 top-up stays in December');
+  check(labelOf(b, 13) === 'December 2026', 'a large credit on 2 Dec stays in December');
+  check(labelOf(b, 14) === 'December 2026', 'a Vinted sale stays in December');
+  check(fig(b, 'month_budgets', 'December 2026', 2) === 4222.48 && fig(b, 'month_actuals', 'December 2026', 2) === 4222.48, 'December still holds one pay for Charlie');
+  check(fig(b, 'month_budgets', 'January 2027', 1) === 5100 && fig(b, 'month_budgets', 'January 2027', 2) === 4230, 'January is planned on the pay that arrived');
+
+  // Wrong guess: moved back by hand, then forward again.
+  await decide(b.sb, full(b, 11), { month: 'own', learn: false });
+  check(labelOf(b, 11) === 'December 2026' && fig(b, 'month_actuals', 'December 2026', 2) === 8452.48 && fig(b, 'month_actuals', 'January 2027', 2) === 0 && fig(b, 'month_budgets', 'January 2027', 2) === 4350, 'moved back to December by hand; January expects the usual pay again');
+  await decide(b.sb, full(b, 11), { month: 'next', learn: false });
+  check(labelOf(b, 11) === 'January 2027' && fig(b, 'month_budgets', 'December 2026', 2) === 4222.48 && fig(b, 'month_budgets', 'January 2027', 2) === 4230, 'and forward again: both months right');
+
+  // The end-of-January pay is February's by date and is not pushed further.
+  b.db.budget_months.push({ id: 99, month_label: 'February 2027', month_date: '2027-02-01', start_date: '2027-01-25' });
+  await file(b, [15]);
+  check(labelOf(b, 15) === 'February 2027', 'the normal pay on 29 Jan counts for February');
+
+  // Waiting in review with no line: the same rule applies when it is confirmed by hand.
+  const c = makeDb(pay);
+  c.db.ob_transaction_mappings.push({ id: 30, user_id: U, transaction_id: 10, month_id: 5, item_id: null, source: 'ai', confirmed: false, ignored: false });
+  await decide(c.sb, full(c, 10), { itemId: 1, confirmed: true, ignored: false });
+  check(labelOf(c, 10) === 'January 2027' && fig(c, 'month_actuals', 'December 2026', 1) === 5050, 'confirmed by hand: January too');
+  let err = null;
+  c.db.ob_transaction_mappings.push({ id: 31, user_id: U, transaction_id: 14, month_id: 5, item_id: 57, source: 'ai', confirmed: false, ignored: false });
+  try { await decide(c.sb, full(c, 14), { itemId: 57, confirmed: true, month: 'next' }); } catch (e) { err = e; }
+  check(err && err.statusCode === 400 && mapOf(c, 14).confirmed === false, 'only an income line can count for the next month');
+
+  // Paid on the 24th, when January begins: January by date, nothing to move.
+  const e = makeDb(pay);
+  e.db.budget_months.push({ id: 7, month_label: 'January 2027', month_date: '2027-01-01', start_date: '2026-12-24' });
+  await file(e, [16]);
+  check(labelOf(e, 16) === 'January 2027' && e.db.budget_months.length === 3, 'pay on 24 Dec is January by date, and no extra month is made');
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);
