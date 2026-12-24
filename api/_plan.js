@@ -1121,5 +1121,9 @@ export async function generateCheckin(sb, monthId) {
   if (data.stop_reason === 'refusal') throw new Error('Claude declined (' + (data.stop_details?.category || 'unknown') + ')');
   const text = (data.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('').trim();
   const checkin = JSON.parse(text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, ''));
-  return { ...checkin, generated_at: new Date().toISOString(), model: data.model, days_elapsed: input.plan_month.days_elapsed, days_total: input.plan_month.days_total };
+  const out = { ...checkin, generated_at: new Date().toISOString(), model: data.model, days_elapsed: input.plan_month.days_elapsed, days_total: input.plan_month.days_total };
+  // Kept on the month so the Dashboard shows the latest read to everyone, not only to whoever pressed the button.
+  const { error: saveError } = await sb.from('budget_months').update({ checkin: out }).eq('id', monthId);
+  if (saveError) console.error('Check-in not saved: ' + saveError.message);
+  return out;
 }
