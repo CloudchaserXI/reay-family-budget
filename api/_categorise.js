@@ -53,9 +53,13 @@ export function normaliseDescription(desc) {
 
 // Records (or refreshes) a rule from a user decision. item_id null + action
 // 'ignore' means "this is not spending: skip it next time".
+// Descriptions that do not say what the money was for: a cash machine (LNK ...) or PayPal with no shop named. One answer
+// says nothing about the next, so no rule is learned from them; each is matched on its own.
+export const saysNothing = (pattern) => /^(LNK .*|PAYPAL PAYMENT)$/.test(pattern || '');
+
 export async function learnRule(sb, { description, itemId, action = 'map', source = 'confirm' }) {
   const pattern = normaliseDescription(description);
-  if (!pattern || pattern.length < 3) return;
+  if (!pattern || pattern.length < 3 || saysNothing(pattern)) return;
   if (action === 'map' && !itemId) return;
   await sb.from('ob_descriptor_rules').upsert(
     { pattern, example: String(description).slice(0, 120), action, item_id: action === 'map' ? itemId : null, source, updated_at: new Date().toISOString() },

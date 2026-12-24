@@ -3,7 +3,7 @@
 // Usage: node tools/decide-test.mjs
 import { decide, splitLine, fileGoalPayments } from '../api/_decide.js';
 import { dropAlreadyHeld } from '../api/_enablebanking.js';
-import { categoriseTransactions } from '../api/_categorise.js';
+import { categoriseTransactions, learnRule } from '../api/_categorise.js';
 import { gatherPlanInput, spendingAllowance, monthUsual } from '../api/_plan.js';
 
 let pass = 0, fail = 0;
@@ -345,6 +345,16 @@ const seed = {
   await categoriseTransactions(t.sb, { transactions: [t.db.ob_transactions[3]], items, months, userId: U });
   check(!m(4), 'with Claude unavailable an older line is left unfiled, to try again');
   globalThis.fetch = realFetch;
+}
+
+// 10. No rule from a description that does not say what was bought.
+{
+  const learned = [];
+  const sb = { from: () => ({ upsert: async (r) => { learned.push(r.pattern); return { error: null }; } }) };
+  for (const d of ['PAYPAL PAYMENT', 'LNK TESCO SHEFFORD', 'PAYPAL *SPOTIFY*P4', 'TESCO STORES 3297']) await learnRule(sb, { description: d, itemId: 1 });
+  await learnRule(sb, { description: 'LNK TESCO SHEFFORD', action: 'ignore' });
+  check(!learned.some((p) => /^LNK|^PAYPAL PAYMENT$/.test(p)), 'cash machines and unnamed PayPal payments teach no rule');
+  check(learned.length === 2, 'a PayPal payment naming the shop, and an ordinary shop, still do');
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);
