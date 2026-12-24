@@ -22,13 +22,14 @@ function makeDb(seed) {
   const from = (table) => {
     db[table] = db[table] || [];
     let filters = [];
-    let mode = 'select', sel = '*', patch = null, inserted = null;
+    let mode = 'select', sel = '*', patch = null, inserted = null, rng = null;
     const match = (r) => filters.every((f) => f(r));
     const run = () => {
       if (mode === 'update') { db[table].filter(match).forEach((r) => Object.assign(r, patch)); return { data: null, error: null }; }
       if (mode === 'delete') { db[table] = db[table].filter((r) => !match(r)); return { data: null, error: null }; }
       if (mode === 'insert') return { data: inserted, error: null };
-      return { data: db[table].filter(match).map((r) => join(table, sel, r)), error: null };
+      const rows = db[table].filter(match).map((r) => join(table, sel, r));
+      return { data: rng ? rows.slice(rng[0], rng[1] + 1) : rows.slice(0, 1000), error: null }; // Supabase: 1,000 rows a request
     };
     const api = {
       select(s = '*') { if (mode === 'select') sel = s; return api; },
@@ -39,6 +40,7 @@ function makeDb(seed) {
       ilike(c, v) { const re = new RegExp('^' + v.replace(/%/g, '.*') + '$', 'i'); filters.push((r) => re.test(r[c] || '')); return api; },
       order() { return api; },
       limit() { return api; },
+      range(a, b) { rng = [a, b]; return api; },
       update(p) { mode = 'update'; patch = p; return api; },
       delete() { mode = 'delete'; return api; },
       insert(rows) { mode = 'insert'; inserted = (Array.isArray(rows) ? rows : [rows]).map((r) => { const row = { id: idFor(table), ...r }; db[table].push(row); return row; }); return api; },
@@ -321,6 +323,28 @@ const seed = {
   check(!inp.lines_to_look_at.some((l) => l.item_id === 20), "December's £1,500 is not read as Food jumping");
   check(inp.usual_months.left_out[0].month === 'December 2026' && inp.usual_months.this_month === 'a usual month', 'the plan is told which months were left out, and that January is usual');
   check(inp.scorecard.find((r) => r.month === 'December 2026').usual_month === false, "December's scorecard row still shows what happened, marked not usual");
+}
+
+// 9. Older history: filed for the averages, never left waiting for review.
+{
+  const items = [{ id: 1, name: 'Jarryd', category_id: 1, is_active: true }, { id: 20, name: 'Food', category_id: 3, is_active: true }];
+  const months = [{ id: 1, month_label: 'October 2026', month_date: '2026-10-01', start_date: '2026-09-25', history_only: true }, { id: 2, month_label: 'November 2026', month_date: '2026-11-01', start_date: '2026-10-23' }];
+  const tx = (id, d, desc) => ({ id, user_id: U, transaction_date: d, description: desc, amount: -10 });
+  const t = makeDb({ budget_categories: [{ id: 1, name: 'Income' }, { id: 3, name: 'Variable' }], budget_items: items, budget_months: months, budget_goals: [], budget_debts: [], ob_descriptor_rules: [],
+    ob_transactions: [tx(1, '2026-10-01', 'CAFE NERO'), tx(2, '2026-10-02', 'MYSTERY LTD'), tx(3, '2026-11-01', 'CAFE NERO TWO')], ob_transaction_mappings: [], month_actuals: [] });
+  const realFetch = globalThis.fetch; process.env.ANTHROPIC_API_KEY = 'test';
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({ content: [{ type: 'text', text: JSON.stringify([{ index: 0, itemId: 20, confidence: 0.6 }, { index: 1, itemId: null, confidence: 0.1 }, { index: 2, itemId: 20, confidence: 0.6 }]) }] }) });
+  await categoriseTransactions(t.sb, { transactions: t.db.ob_transactions, items, months, userId: U });
+  const m = (id) => t.db.ob_transaction_mappings.find((x) => x.transaction_id === id);
+  check(m(1).confirmed === true && m(1).source === 'history' && Number(t.db.month_actuals.find((x) => x.month_id === 1 && x.item_id === 20)?.actual_amount) === 10, 'a fair match in an older month counts on its line');
+  check(m(2).ignored === true && m(2).confirmed === false && m(2).source === 'history-skip', 'no match in an older month is set aside, not left waiting');
+  check(m(3).confirmed === false && m(3).ignored === false, 'the same fair match in a month in use still waits for review');
+  check(!t.db.ob_descriptor_rules.length, 'fair history matches teach no rule');
+  t.db.ob_transactions.push(tx(4, '2026-10-03', 'LATER LINE'));
+  globalThis.fetch = async () => { throw new Error('down'); };
+  await categoriseTransactions(t.sb, { transactions: [t.db.ob_transactions[3]], items, months, userId: U });
+  check(!m(4), 'with Claude unavailable an older line is left unfiled, to try again');
+  globalThis.fetch = realFetch;
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

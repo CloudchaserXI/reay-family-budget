@@ -1,4 +1,4 @@
-import { eb, createSupabase, verifyUser, monthIdFor, ensureMonthsThrough, dropAlreadyHeld } from './_enablebanking.js';
+import { eb, createSupabase, verifyUser, monthIdFor, ensureMonthsThrough, dropAlreadyHeld, allRows, chunks } from './_enablebanking.js';
 import { pullLunchFlow, fileCardPayments } from './_lunchflow.js';
 import { categoriseTransactions } from './_categorise.js';
 import { fileGoalPayments } from './_decide.js';
@@ -82,22 +82,29 @@ export default async function handler(req, res) {
 
       if (allTransactions.length) {
         // Lines the feed delivered before come back in the three-day overlap: they are left exactly as stored.
-        const { data: known } = await sb.from('ob_transactions').select('provider_transaction_id').eq('user_id', userId).in('provider_transaction_id', allTransactions.map((t) => t.provider_transaction_id));
-        const knownIds = new Set((known || []).map((k) => k.provider_transaction_id));
+        const knownIds = new Set();
+        for (const ids of chunks(allTransactions.map((t) => t.provider_transaction_id))) {
+          const { data: known } = await sb.from('ob_transactions').select('provider_transaction_id').eq('user_id', userId).in('provider_transaction_id', ids);
+          for (const k of known || []) knownIds.add(k.provider_transaction_id);
+        }
         const fresh = allTransactions.filter((t) => !knownIds.has(t.provider_transaction_id));
         if (fresh.length) {
-          const { error: upsertError, data: saved } = await sb.from('ob_transactions').upsert(fresh, { onConflict: 'user_id,provider_transaction_id' }).select('id');
+          let upsertError = null;
+          for (const part of chunks(fresh, 500)) {
+            const { error, data: saved } = await sb.from('ob_transactions').upsert(part, { onConflict: 'user_id,provider_transaction_id' }).select('id');
+            if (error) { upsertError = error; break; }
+            report.totalPulled += saved?.length || 0;
+          }
           if (upsertError) { console.error('Error saving transactions:', upsertError); report.problems.push('Could not save the new lines: ' + upsertError.message); continue; }
-          report.totalPulled += saved?.length || 0;
           report.cardLines += fresh.filter((t) => cardUids.has(String(t.account_id))).length;
         }
       }
       // Bank side done: move the pull window forward even if categorisation fails.
       await sb.from('ob_connections').update({ last_pull_at: new Date().toISOString() }).eq('user_id', userId);
 
-      const { data: mappedRows } = await sb.from('ob_transaction_mappings').select('transaction_id').eq('user_id', userId);
+      const mappedRows = await allRows(() => sb.from('ob_transaction_mappings').select('transaction_id').eq('user_id', userId).order('id'));
       const mappedIds = new Set((mappedRows || []).map((r) => r.transaction_id));
-      const { data: userTxs } = await sb.from('ob_transactions').select('id, description, amount, currency, transaction_date, account_id').eq('user_id', userId).order('transaction_date', { ascending: true });
+      const userTxs = await allRows(() => sb.from('ob_transactions').select('id, description, amount, currency, transaction_date, account_id').eq('user_id', userId).order('transaction_date', { ascending: true }).order('id'));
       const waiting = (userTxs || []).filter((t) => !mappedIds.has(t.id));
       const unmapped = await fileCardPayments(sb, { userId, transactions: waiting, months: monthsNow, cardUids });
       report.cardPaymentsSkipped += waiting.length - unmapped.length;

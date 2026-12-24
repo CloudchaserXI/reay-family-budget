@@ -7,7 +7,7 @@
 // whether an account is a card or a current account, so the household says which is which once ("role"), and it has
 // no consent date, only a status per account. `include_raw` is never requested: the raw bank data can hold account
 // numbers, which this app must not store.
-import { monthIdFor } from './_enablebanking.js';
+import { monthIdFor, allRows } from './_enablebanking.js';
 export const LF_BASE = (process.env.LUNCHFLOW_API_BASE || 'https://www.lunchflow.app/api/v1').replace(/\/+$/, '');
 
 export const lfConfigured = () => !!process.env.LUNCHFLOW_API_KEY;
@@ -75,7 +75,7 @@ const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
 async function signEvidence(sb, userId, rows) {
   if (!rows.length) return { asIs: 0, flipped: 0 };
   const earliest = rows.reduce((m, r) => (r.transaction_date < m ? r.transaction_date : m), rows[0].transaction_date);
-  const { data } = await sb.from('ob_transactions').select('provider_transaction_id, transaction_date, amount').eq('user_id', userId).gte('transaction_date', minusDays(earliest, 3));
+  const data = await allRows(() => sb.from('ob_transactions').select('provider_transaction_id, transaction_date, amount').eq('user_id', userId).gte('transaction_date', minusDays(earliest, 3)).order('id'));
   const held = (data || []).filter((t) => String(t.provider_transaction_id).startsWith('csv:')).map((t) => ({ date: t.transaction_date, pence: Math.round(parseFloat(t.amount) * 100) }));
   const near = (a, b) => Math.abs(Date.parse(a + 'T00:00:00Z') - Date.parse(b + 'T00:00:00Z')) / 864e5 <= 2;
   let asIs = 0;
@@ -111,9 +111,9 @@ export async function fileCardPayments(sb, { userId, transactions, months, cardU
   const credits = transactions.filter((t) => cardUids.has(String(t.account_id)) && parseFloat(t.amount) > 0);
   if (!credits.length) return transactions;
   const earliest = credits.reduce((m, t) => (t.transaction_date < m ? t.transaction_date : m), credits[0].transaction_date);
-  const [{ data: debts }, { data: outs }] = await Promise.all([
+  const [{ data: debts }, outs] = await Promise.all([
     sb.from('budget_debts').select('bank_match'),
-    sb.from('ob_transactions').select('account_id, transaction_date, amount, description').eq('user_id', userId).gte('transaction_date', minusDays(earliest, 8)),
+    allRows(() => sb.from('ob_transactions').select('account_id, transaction_date, amount, description').eq('user_id', userId).gte('transaction_date', minusDays(earliest, 8)).order('id')),
   ]);
   const names = (debts || []).map((d) => String(d.bank_match || '').toUpperCase()).filter(Boolean);
   const paidOut = (outs || []).filter((o) => !cardUids.has(String(o.account_id)) && parseFloat(o.amount) < 0 && names.some((n) => String(o.description || '').toUpperCase().includes(n)))
@@ -170,7 +170,14 @@ export async function pullLunchFlow(sb, connection, { userId, fromDefault, cardF
       const backfill = /^\d{4}-\d{2}-\d{2}$/.test(acc.backfill_from || '') ? acc.backfill_from : null;
       const from = backfill || (acc.read_to ? minusDays(acc.read_to, 3) : isCard ? (cardFrom || fromDefault) : fromDefault);
       if (!isCard && from < out.fromDate) out.fromDate = from; // fromDate is where statement lines are compared from
-      const r = await lf(`/accounts/${encodeURIComponent(acc.uid)}/transactions?from=${from}&to=${today}`);
+      let r = await lf(`/accounts/${encodeURIComponent(acc.uid)}/transactions?from=${from}&to=${today}`);
+      if (backfill && !r.ok && r.status !== 401 && r.status !== 403) {
+        // Older history refused (too far back for this bank, say): read the usual window so today's lines still come in.
+        console.error(`Lunch Flow history from ${backfill} refused for ${acc.uid}: ${r.status}`);
+        acc.backfill_failed = backfill + ': ' + lfProblem(r); delete acc.backfill_from;
+        const usual = acc.read_to ? minusDays(acc.read_to, 3) : isCard ? (cardFrom || fromDefault) : fromDefault;
+        r = await lf(`/accounts/${encodeURIComponent(acc.uid)}/transactions?from=${usual}&to=${today}`);
+      }
       if (!r.ok) {
         acc.problem = lfProblem(r);
         out.problems.push(label + ': ' + acc.problem);
@@ -205,7 +212,7 @@ export async function pullLunchFlow(sb, connection, { userId, fromDefault, cardF
         if (acc.reverse_amounts === true) rows = rows.map((t) => ({ ...t, amount: -t.amount }));
         out.transactions.push(...rows);
         acc.read_to = today;
-        if (backfill) { delete acc.backfill_from; acc.backfilled_from = backfill; }
+        if (backfill && acc.backfill_from) { delete acc.backfill_from; acc.backfilled_from = backfill; acc.backfill_earliest = rows.reduce((m, t) => (!m || t.transaction_date < m ? t.transaction_date : m), null); }
       }
     }
 

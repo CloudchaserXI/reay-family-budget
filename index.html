@@ -584,6 +584,111 @@ function monthUsual(months,m,goals){
   for(const g of goals||[]){if(g.is_active===false||!g.trip_from||!g.trip_to)continue;const away=overlap(g.trip_from,g.trip_to);if(away>=7)why.push('away '+Math.round(away)+' days ('+g.name+')');}
   return why.length?{usual:false,auto:true,why:why.join(', ')}:{usual:true,auto:true};
 }
+// The evidence behind each budget line's figure: the figure now, last month, this month so far, the usual-month
+// average (up to six usual months of the last twelve) and a suggested figure. Claude's, from the latest budget review
+// for the month, takes the place of the app's own when there is one. Savings & debt lines and Holiday Spending are left
+// out: the plan decides the first, and the second has no figure.
+function lineFigures(d,month){
+  const{items,categories,months,actuals,goals=[],budgetReviews=[]}=d;
+  if(!month)return{rows:[],review:null,usualM:[],leftOut:[]};
+  const idx=months.findIndex(m=>m.id===month.id);
+  // an older-history month counts once its bank lines are filed; empty, it would average as zero
+  const closed=months.slice(Math.max(0,idx-12),Math.max(0,idx)).filter(m=>!m.history_only||actuals.some(a=>a.month_id===m.id));
+  const isUsual=m=>monthUsual(months,m,goals).usual;
+  const usualM=closed.filter(isUsual).slice(-6);
+  const prev=idx>0?months[idx-1]:null;
+  const act=(mId,itemId)=>{const a=actuals.find(x=>x.month_id===mId&&x.item_id===itemId);return a?(parseFloat(a.actual_amount)||0):0;};
+  const review=budgetReviews.find(r=>r.month_id===month.id)||null;
+  const byClaude=new Map(((review&&review.review&&review.review.lines)||[]).map(l=>[l.item_id,l]));
+  const kindOf=it=>categoryKind(categories.find(c=>c.id===it.category_id)?.name);
+  const rows=items.filter(it=>!it.is_holiday&&kindOf(it)!=='commit').map(it=>{
+    const k=kindOf(it);const now=parseFloat(it.budget_amount)||0;
+    const vals=usualM.map(m=>act(m.id,it.id));
+    const avg=vals.length?vals.reduce((a,b)=>a+b,0)/vals.length:null;
+    const last=prev?act(prev.id,it.id):null;const lastUnusual=prev?!isUsual(prev):false;
+    const thisM=act(month.id,it.id);
+    let sg=null,why='';
+    if(k==='variable'){if(avg!=null&&(avg>=10||now>=10)){const r=avg>=300?Math.round(avg/10)*10:avg>=50?Math.round(avg/5)*5:Math.round(avg);if(Math.abs(r-now)>=Math.max(20,now*0.1)){sg=r;why='average of '+vals.length+' usual month'+(vals.length===1?'':'s');}}}
+    else if(k==='fixed'){const paid=[...closed].reverse().map(m=>act(m.id,it.id)).find(v=>v>0);if(paid&&Math.abs(paid-now)>=Math.max(0.25,now*0.01)){sg=Math.round(paid*100)/100;why='what it last paid';}}
+    else if(k==='income'&&now>0){const paid=[...closed].reverse().map(m=>act(m.id,it.id)).filter(v=>v>0).slice(0,3);if(paid.length){const med=[...paid].sort((a,b)=>a-b)[Math.floor(paid.length/2)];const r=Math.round(med);if(Math.abs(r-now)>=Math.max(20,now*0.02)){sg=r;why='usual pay over the last '+paid.length+' month'+(paid.length===1?'':'s');}}}
+    const c=byClaude.get(it.id);
+    if(c){if(Math.abs(c.figure-now)>=0.005){sg=c.figure;why=c.reason+(c.confidence==='provisional'?' (provisional)':'');}else sg=null;}
+    return{item:it,k,now,last,lastUnusual,thisM,avg,n:vals.length,sg,why,byClaude:!!c};
+  }).filter(r=>r.now||r.avg||r.last||r.thisM||r.sg!=null);
+  return{rows,review,usualM,leftOut:closed.filter(m=>!isUsual(m))};
+}
+
+// Budget tab: set each line's figure from real spending. One row per line with the evidence and a suggested figure;
+// Use makes it the line's figure from now on (and this month's). Claude can be asked for figures and reasons.
+function BudgetReview({d,session,month,onClose}){
+  const{refresh,months}=d;
+  const{rows,review,usualM,leftOut}=lineFigures(d,month);
+  const[showAll,setShowAll]=useState(false);const[vals,setVals]=useState({});const[busy,setBusy]=useState(false);const[asking,setAsking]=useState(false);const[err,setErr]=useState('');
+  const valOf=r=>vals[r.item.id]!==undefined?vals[r.item.id]:(r.sg!=null?String(r.sg):String(r.now));
+  const toLook=rows.filter(r=>r.sg!=null);
+  const shown=(showAll?rows:toLook);
+  const current=monthInProgress(months);
+  const use=async list=>{setBusy(true);setErr('');try{for(const r of list){const amt=parseFloat(valOf(r));if(!Number.isFinite(amt)||amt<0)continue;const{error}=await sb.from('budget_items').update({budget_amount:amt}).eq('id',r.item.id);if(error)throw error;
+      if(current&&r.k!=='income'){const{error:e2}=await sb.from('month_budgets').upsert({month_id:current.id,item_id:r.item.id,budget_amount:amt},{onConflict:'month_id,item_id'});if(e2)throw e2;}}
+    setVals({});await refresh();}catch(e){setErr(e.message||'Could not save');}finally{setBusy(false);}};
+  const ask=async()=>{setAsking(true);setErr('');try{const res=await fetch('/api/plan',{method:'POST',headers:{Authorization:'Bearer '+(session?.access_token||''),'Content-Type':'application/json'},body:JSON.stringify({action:'budget-review',monthId:month.id})});const data=await res.json();if(!res.ok)throw new Error(data.error||('Failed: '+res.status));setVals({});await refresh();}catch(e){setErr(e.message);}finally{setAsking(false);}};
+  const fig=r=>r.sg!=null?(parseFloat(valOf(r))||0):r.now;
+  const sum=(k,f)=>rows.filter(r=>r.k===k).reduce((t,r)=>t+f(r),0);
+  const dayNow=sum('variable',r=>r.now),dayNew=sum('variable',fig),inc=sum('income',fig),fixed=sum('fixed',fig),left=inc-fixed;
+  const kinds=[['variable','Day-to-day'],['income','Income'],['fixed','Bills (direct debits)']];
+  const th='px-3 py-2 text-left text-[11px] font-semibold uppercase tracking-wide text-slate-400 whitespace-nowrap';
+  const td='px-3 py-2 tabular-nums whitespace-nowrap text-slate-600';
+  return React.createElement('div',{className:'bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden'},
+    React.createElement('div',{className:'px-5 py-4 border-b border-slate-100 space-y-2'},
+      React.createElement('div',{className:'flex flex-wrap items-start justify-between gap-3'},
+        React.createElement('div',{className:'flex-1 min-w-[16rem]'},
+          React.createElement('p',{className:'font-semibold text-slate-800'},'Budget figures from real spending'),
+          React.createElement('p',{className:'text-xs text-slate-500 mt-0.5'},'Each line against what it really cost. Day-to-day figures come from the usual months'+(usualM.length?' ('+usualM.map(m=>m.month_label.replace(' 20',' ’')).join(', ')+')':'')+(leftOut.length?'; left out as not usual: '+leftOut.map(m=>m.month_label+' ('+monthUsual(months,m,d.goals).why+')').join(', '):'')+'. Use makes a figure the line’s budget from now on. '+(usualM.length<3?'With fewer than three usual months these are provisional.':''))),
+        React.createElement('div',{className:'flex flex-wrap items-center gap-2'},
+          session?.access_token!=='demo-token'&&React.createElement('button',{onClick:ask,disabled:asking||busy,className:'bg-navy-800 hover:bg-navy-900 disabled:opacity-50 text-white text-sm font-medium px-4 py-2 rounded-xl'},asking?'Claude is reading 12 months…':(review?'Ask Claude again':'Ask Claude to suggest figures')),
+          toLook.length>0&&React.createElement('button',{onClick:()=>{if(confirm('Use all '+toLook.length+' suggested figures as the budget from now on?'))use(toLook);},disabled:busy,className:'bg-ember-500 hover:bg-ember-600 disabled:opacity-50 text-navy-900 text-sm font-semibold px-4 py-2 rounded-xl'},'Use all '+toLook.length),
+          React.createElement('button',{onClick:onClose,className:'text-sm text-slate-500 px-2 py-2'},'Close'))),
+      React.createElement('p',{className:'text-sm text-slate-700'},'Day-to-day figures add up to ',React.createElement('b',null,gbp(dayNow)),dayNew!==dayNow?[' now, ',React.createElement('b',{key:'n'},gbp(dayNew)),' with these figures']:'','. Income ',gbp(inc),' less bills ',gbp(fixed),' leaves ',React.createElement('b',null,gbp(left)),' a month for day-to-day, cards, goals and savings.'),
+      dayNew>left&&React.createElement('p',{className:'text-sm font-medium text-ember-600'},'These day-to-day figures are '+gbp(dayNew-left)+' a month more than that leaves, before anything goes to cards or goals.'),
+      review&&React.createElement('div',{className:'rounded-xl bg-slate-50 border border-slate-200 px-4 py-3 text-sm text-slate-700 space-y-1'},
+        React.createElement('p',null,React.createElement('b',null,'Claude, '+new Date(review.created_at).toLocaleDateString('en-GB',{day:'numeric',month:'short'})+': '),review.review.summary),
+        (review.review.issues||[]).length>0&&React.createElement('ul',{className:'list-disc pl-5 text-xs text-slate-600 space-y-0.5'},...review.review.issues.map((x,i)=>React.createElement('li',{key:i},x)))),
+      err&&React.createElement('p',{className:'text-sm text-red-600'},err),
+      React.createElement('label',{className:'flex items-center gap-2 text-xs text-slate-500 cursor-pointer'},React.createElement('input',{type:'checkbox',checked:showAll,onChange:e=>setShowAll(e.target.checked)}),'Show every line ('+rows.length+'), not only the '+toLook.length+' to look at')),
+    React.createElement('div',{className:'overflow-x-auto'},
+      React.createElement('table',{className:'w-full text-sm'},
+        React.createElement('thead',null,React.createElement('tr',{className:'border-b border-slate-100'},
+          ...['Line','Budget now','Last month','This month','Usual average','Suggested','New figure',''].map((h,i)=>React.createElement('th',{key:i,className:th+(i>0&&i<7?' text-right':'')},h)))),
+        React.createElement('tbody',null,...kinds.flatMap(([k,label])=>{const list=shown.filter(r=>r.k===k);if(!list.length)return[];
+          return[React.createElement('tr',{key:'h'+k},React.createElement('td',{colSpan:8,className:'px-3 pt-4 pb-1 text-xs font-semibold text-slate-500'},label)),
+            ...list.map(r=>{const diff=r.sg!=null?r.sg-r.now:0;
+              return React.createElement('tr',{key:r.item.id,className:'border-t border-slate-100 align-top'},
+                React.createElement('td',{className:'px-3 py-2 min-w-[11rem]'},React.createElement('p',{className:'font-medium text-slate-800'},r.item.name),r.sg!=null&&React.createElement('p',{className:'text-[11px] text-slate-400 leading-snug max-w-[18rem] whitespace-normal'},(r.byClaude?'Claude: ':'')+r.why)),
+                React.createElement('td',{className:td+' text-right'},r.now?gbp(r.now):'none'),
+                React.createElement('td',{className:td+' text-right'},r.last==null?'':gbp(r.last),r.lastUnusual&&React.createElement('span',{className:'block text-[10px] text-slate-400'},'not usual')),
+                React.createElement('td',{className:td+' text-right'},gbp(r.thisM)),
+                React.createElement('td',{className:td+' text-right'},r.avg==null?'':gbp(r.avg),r.n>0&&React.createElement('span',{className:'block text-[10px] text-slate-400'},r.n+' mo')),
+                React.createElement('td',{className:td+' text-right font-semibold '+(diff>0?'text-ember-600':diff<0?'text-emerald-600':'')},r.sg==null?'':((diff>0?'+':'−')+gbp(Math.abs(diff)))),
+                React.createElement('td',{className:'px-3 py-1.5 text-right'},React.createElement('input',{type:'number',step:'1',min:'0',value:valOf(r),onChange:e=>setVals({...vals,[r.item.id]:e.target.value}),className:'w-24 border border-slate-200 rounded-lg px-2 py-1 text-sm text-right tabular-nums','aria-label':'New figure for '+r.item.name})),
+                React.createElement('td',{className:'px-3 py-1.5'},React.createElement('button',{onClick:()=>use([r]),disabled:busy||parseFloat(valOf(r))===r.now,className:'text-xs font-semibold text-navy-800 hover:underline disabled:opacity-30 disabled:no-underline'},'Use')));})];})))));
+}
+
+// Plan tab: what should be done before the plan is drawn up, so it works from real figures.
+function PlanReady({d,month}){
+  const{obMappings=[],oneoffs=[],goals=[]}=d;
+  const waiting=obMappings.filter(m=>!m.confirmed&&!m.ignored).length;
+  const toLook=lineFigures(d,month).rows.filter(r=>r.sg!=null).length;
+  const mine=oneoffs.filter(o=>o.month_id===month.id&&!/\(from the plan\)$/.test(o.description||'')).length;
+  const activeGoals=goals.filter(g=>g.is_active!==false).length;
+  const step=(ok,text,hint)=>React.createElement('li',{className:'flex gap-2 text-sm'},React.createElement('span',{className:ok?'text-emerald-600':'text-ember-600'},ok?'✓':'•'),React.createElement('span',{className:'text-slate-700'},text,hint&&React.createElement('span',{className:'text-slate-400'},' · '+hint)));
+  return React.createElement('div',{className:'bg-white rounded-2xl border border-slate-200 shadow-sm px-5 py-4'},
+    React.createElement('p',{className:'font-semibold text-slate-800 text-sm mb-2'},'Before you plan '+month.month_label),
+    React.createElement('ol',{className:'space-y-1'},
+      step(waiting===0,waiting?waiting+' bank line'+(waiting===1?'':'s')+' waiting in Banking':'Bank lines all reviewed',waiting?'confirm them so the figures are real':null),
+      step(toLook===0,toLook?toLook+' budget figure'+(toLook===1?'':'s')+' out of line with real spending':'Budget figures match real spending',toLook?'Budget tab → Review budget figures. The plan’s spending money starts from the day-to-day figures':null),
+      step(true,mine+' one-off'+(mine===1?'':'s')+' entered for this month, '+activeGoals+' goals','add anything known that is coming (a repair, a birthday)')));
+}
+
 function Budget({d,session}){
   const{categories,items,allItems,months,actuals,monthBudgets,adhocList,selectedMonth,setSelectedMonth,refresh,obTransactions,obMappings,patchMappings,goals=[]}=d;
   const[editBudgetKey,setEditBudgetKey]=useState(null);
@@ -634,7 +739,7 @@ function Budget({d,session}){
 
   // Suggested budget: what the months before this one say each standing figure should be. Fixed = what it last
   // paid; day-to-day = the average of up to the last three months. Only lines that are clearly out are listed.
-  const[suggVals,setSuggVals]=useState({});const[suggSkip,setSuggSkip]=useState({});
+  const[suggVals,setSuggVals]=useState({});const[suggSkip,setSuggSkip]=useState({});const[reviewOpen,setReviewOpen]=useState(false);
   // Day-to-day figures come from usual months only (up to six of the last twelve); Fixed from the last payment in any month.
   const suggAll=(()=>{if(!selectedMonth)return[];const idx=months.findIndex(m=>m.id===mid);return idx>0?months.slice(Math.max(0,idx-12),idx):[];})();
   const suggClosed=suggAll.filter(m=>monthUsual(months,m,goals).usual).slice(-6);
@@ -710,7 +815,7 @@ function Budget({d,session}){
       React.createElement('div',{className:'flex items-center gap-2 flex-wrap'},
         React.createElement('select',{className:'bg-white border border-slate-200 rounded-xl px-3 py-2 text-sm font-medium text-slate-700 shadow-sm',value:selectedMonth?.id||'',onChange:e=>setSelectedMonth(months.find(m=>m.id===parseInt(e.target.value))||null)},
           React.createElement('option',{value:''},'Select month…'),
-          ...[...months].reverse().map(m=>React.createElement('option',{key:m.id,value:m.id},m.month_label))
+          ...[...months].reverse().map(m=>React.createElement('option',{key:m.id,value:m.id},m.month_label+(m.history_only?' (history)':'')))
         ),
         editMode&&React.createElement('button',{onClick:addMonth,disabled:addingMonth,className:'bg-navy-800 text-white text-sm font-medium px-4 py-2 rounded-xl hover:bg-navy-900 shadow-sm disabled:opacity-50 whitespace-nowrap'},addingMonth?'Adding…':`+ ${nextLabel}`),
         React.createElement('button',{onClick:()=>editMode?leaveEdit():setEditMode(true),className:editMode?'bg-ember-500 hover:bg-ember-600 text-navy-900 text-sm font-semibold px-4 py-2 rounded-xl shadow-sm':'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 text-sm font-medium px-4 py-2 rounded-xl shadow-sm'},editMode?'Done':'Edit plan')
@@ -726,23 +831,10 @@ function Budget({d,session}){
           React.createElement('option',{value:'yes'},'Usual month'),
           React.createElement('option',{value:'no'},'Not a usual month')));})(),
     mm&&selectedMonth&&React.createElement(MonthPicture,{d,month:selectedMonth}),
-    suggestions.length>0&&!editMode&&React.createElement('div',{className:'bg-white rounded-2xl border border-slate-200 shadow-sm px-5 py-3 flex flex-wrap items-center justify-between gap-3'},
-      React.createElement('p',{className:'text-sm text-slate-700'},React.createElement('b',null,suggestions.length+' budget figure'+(suggestions.length===1?'':'s')),' look'+(suggestions.length===1?'s':'')+' out of date against what was actually spent.'),
-      React.createElement('button',{onClick:()=>setEditMode(true),className:'text-sm font-semibold text-navy-800 hover:underline'},'Review suggested budget →')),
-    suggestions.length>0&&editMode&&React.createElement('div',{className:'bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden'},
-      React.createElement('div',{className:'px-5 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3'},
-        React.createElement('div',{className:'flex-1 min-w-[16rem]'},
-          React.createElement('p',{className:'font-semibold text-slate-800 text-sm'},'Suggested budget · '+suggestions.length+' line'+(suggestions.length===1?'':'s')),
-          React.createElement('p',{className:'text-xs text-slate-500'},'Worked out from what each line actually cost before this month. Change a figure if you know better, then Use: it becomes the line\u2019s figure from now on.'+(suggClosed.length<2?' Only one usual month of history so far, so treat day-to-day figures as provisional.':'')+(suggLeftOut.length?' Left out as not usual: '+suggLeftOut.map(m=>m.month_label+' ('+monthUsual(months,m,goals).why+')').join(', ')+'.':''))),
-        React.createElement('button',{onClick:()=>{if(confirm('Use all '+suggestions.length+' suggested figures as the budget from now on?'))applySuggestions(suggestions);},disabled:saving,className:'bg-navy-800 text-white text-sm font-medium px-4 py-1.5 rounded-lg disabled:opacity-50'},'Use all')),
-      React.createElement('div',{className:'divide-y divide-slate-100'},...suggestions.map(x=>React.createElement('div',{key:x.item.id,className:'px-5 py-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm'},
-        React.createElement('div',{className:'flex-1 min-w-[12rem]'},
-          React.createElement('p',{className:'font-medium text-slate-800'},x.item.name,React.createElement('span',{className:'ml-2 text-[10px] font-semibold uppercase tracking-wide text-slate-400'},x.k==='fixed'?'direct debit':'day-to-day')),
-          React.createElement('p',{className:'text-xs text-slate-500'},x.hist+' · '+x.basis)),
-        React.createElement('span',{className:'text-slate-500 tabular-nums whitespace-nowrap'},'now '+gbp2(x.std)+' '+(x.suggested>x.std?'↑':'↓')),
-        React.createElement('input',{type:'number',step:'1',min:'0',value:suggValue(x),onChange:e=>setSuggVals({...suggVals,[x.item.id]:e.target.value}),className:'w-24 border border-slate-300 rounded-lg px-2 py-1 text-sm text-right text-slate-800'}),
-        React.createElement('button',{onClick:()=>applySuggestions([x]),disabled:saving,className:'text-xs font-semibold text-navy-800 hover:underline'},'Use'),
-        React.createElement('button',{onClick:()=>setSuggSkip({...suggSkip,[x.item.id]:true}),className:'text-xs text-slate-400 hover:text-slate-600'},'keep as it is'))))),
+    selectedMonth&&!editMode&&(reviewOpen?React.createElement(BudgetReview,{d,session,month:selectedMonth,onClose:()=>setReviewOpen(false)}):(()=>{const n=lineFigures(d,selectedMonth).rows.filter(r=>r.sg!=null).length;
+      return React.createElement('div',{className:'bg-white rounded-2xl border border-slate-200 shadow-sm px-5 py-3 flex flex-wrap items-center justify-between gap-3'},
+        React.createElement('p',{className:'text-sm text-slate-700'},n?[React.createElement('b',{key:'b'},n+' budget figure'+(n===1?'':'s')),' look'+(n===1?'s':'')+' out of line with real spending.']:'Budget figures match real spending.'),
+        React.createElement('button',{onClick:()=>setReviewOpen(true),className:'text-sm font-semibold text-navy-800 hover:underline'},'Review budget figures →'));})()),
     editMode&&React.createElement('p',{className:'text-xs text-ember-600 px-1'},'Edit mode · click a name to rename · pick a category to move a line · click an amount to change it for this month or for good · ▲▼ reorder · retire removes a line from now on · actuals come from the bank, plus any cash amount you add'),
     !editMode&&review.length>0&&React.createElement('div',{className:'bg-white rounded-2xl border border-amber-200 shadow-sm overflow-hidden'},
       React.createElement('div',{className:'px-5 py-3 border-b border-amber-100 bg-amber-50 flex items-center justify-between'},React.createElement('p',{className:'font-semibold text-amber-800 text-sm'},'Fixed payments to check · '+review.length),React.createElement('p',{className:'text-xs text-amber-700'},'missing = did not go out; changed = different amount from expected')),
@@ -1788,12 +1880,13 @@ function Plan({d,session}){
     React.createElement('div',{className:'flex flex-wrap items-center justify-between gap-3'},
       React.createElement('div',null,React.createElement('h2',{className:'text-xl font-bold text-slate-800'},'🧭 Plan'),React.createElement('p',{className:'text-slate-400 text-sm mt-0.5'},'Review last month, then decide this month\'s debt payments, goal allocations and budget tweaks')),
       React.createElement('div',{className:'flex items-center gap-2'},
-        React.createElement('select',{value:selectedMonth?.id||'',onChange:e=>setSelectedMonth(months.find(m=>m.id===parseInt(e.target.value,10))||null),className:'border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-700 bg-white'},...months.map(m=>React.createElement('option',{key:m.id,value:m.id},m.month_label))),
+        React.createElement('select',{value:selectedMonth?.id||'',onChange:e=>setSelectedMonth(months.find(m=>m.id===parseInt(e.target.value,10))||null),className:'border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-700 bg-white'},...months.filter(m=>!m.history_only||m.id===selectedMonth?.id).map(m=>React.createElement('option',{key:m.id,value:m.id},m.month_label))),
         React.createElement('button',{onClick:checkIn,disabled:checking||!selectedMonth,className:'bg-white hover:bg-slate-50 disabled:opacity-50 text-navy-800 border border-navy-200 px-4 py-2 rounded-lg font-medium text-sm transition-colors'},checking?'Checking…':'How are we doing?'),
         React.createElement('button',{onClick:generate,disabled:generating||confirmed||!selectedMonth,className:'bg-ember-500 hover:bg-ember-600 disabled:opacity-50 text-navy-900 px-5 py-2 rounded-lg font-semibold text-sm transition-colors'},generating?'Thinking…':planRow?'Regenerate plan':'Generate plan'),
         confirmed&&!isDemo&&React.createElement('button',{onClick:reopenPlan,disabled:reopening,title:'Puts back what confirming set, so the plan can be regenerated from newer bank data',className:'bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 border border-slate-300 px-4 py-2 rounded-lg font-medium text-sm transition-colors'},reopening?'Putting it back…':'Start this plan again')
       )
     ),
+    selectedMonth&&!confirmed&&!selectedMonth.history_only&&React.createElement(PlanReady,{d,month:selectedMonth}),
     error&&React.createElement('div',{className:'bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-lg text-sm flex justify-between items-start'},React.createElement('span',null,error),React.createElement('button',{onClick:()=>setError(''),className:'text-red-400 hover:text-red-600 ml-3'},'✕')),
     notice&&React.createElement('div',{className:'bg-emerald-50 border border-emerald-200 text-emerald-800 px-4 py-3 rounded-lg text-sm'},notice),
     generating&&React.createElement('div',{className:'bg-blue-50 border border-blue-200 text-blue-800 px-4 py-3 rounded-lg text-sm flex items-center gap-3'},React.createElement(Spinner,{sm:true}),'Claude is reading the month and drafting the plan. This takes up to a minute.'),
@@ -1975,7 +2068,7 @@ function App(){
   const[debts,setDebts]=useState([]);
   const[plans,setPlans]=useState([]);
   const[oneoffs,setOneoffs]=useState([]);
-  const[savings,setSavings]=useState([]);const[debtPayments,setDebtPayments]=useState([]);
+  const[savings,setSavings]=useState([]);const[debtPayments,setDebtPayments]=useState([]);const[budgetReviews,setBudgetReviews]=useState([]);
 
   useEffect(()=>{
     const demoMode=localStorage.getItem('demo_session')==='true';
@@ -2043,25 +2136,28 @@ function App(){
       setActuals(demo.actuals);setMonthBudgets(demo.monthBudgets);setGoals(demo.goals);setAdhocList(demo.adhocList);
       setObTransactions(demo.obTransactions);setObMappings(demo.obMappings);setDebts(demo.debts);setPlans(demo.plans);setOneoffs(demo.oneoffs);setSavings(demo.savings);setDebtPayments([]);
     }else{
-      const[c,i,m,a,mb,g,ai,ot,om,db,pl,oo,sv,dp]=await Promise.all([
+      // Supabase gives at most 1,000 rows a request: the lists that grow are read a page at a time.
+      const all=async make=>{const out=[];for(let from=0;;from+=1000){const{data,error}=await make().range(from,from+999);if(error)return{data:out,error};out.push(...(data||[]));if(!data||data.length<1000)return{data:out};}};
+      const[c,i,m,a,mb,g,ai,ot,om,db,pl,oo,sv,dp,br]=await Promise.all([
         sb.from('budget_categories').select('*').order('sort_order'),
         sb.from('budget_items').select('*').order('sort_order'),
         sb.from('budget_months').select('*').order('month_date'),
-        sb.from('month_actuals').select('*'),
-        sb.from('month_budgets').select('*'),
+        all(()=>sb.from('month_actuals').select('*').order('id')),
+        all(()=>sb.from('month_budgets').select('*').order('id')),
         sb.from('budget_goals').select('*').order('sort_order'),
         sb.from('month_adhoc_income').select('*').order('created_at'),
-        sb.from('ob_transactions').select('*').order('transaction_date',{ascending:false}),
-        sb.from('ob_transaction_mappings').select('*'),
+        all(()=>sb.from('ob_transactions').select('*').order('transaction_date',{ascending:false}).order('id')),
+        all(()=>sb.from('ob_transaction_mappings').select('*').order('id')),
         sb.from('budget_debts').select('*').order('sort_order'),
         sb.from('month_plans').select('*'),
         sb.from('month_oneoffs').select('*').order('created_at'),
         sb.from('savings_snapshots').select('*').order('as_of',{ascending:false}).limit(24),
         sb.from('debt_payments').select('*').order('paid_on'),
+        sb.from('budget_reviews').select('*').order('created_at',{ascending:false}).limit(24),
       ]);
       setCategories(c.data||[]);setAllItems(i.data||[]);setItems((i.data||[]).filter(x=>x.is_active!==false));setMonths(m.data||[]);
       setActuals(a.data||[]);setMonthBudgets(mb.data||[]);setGoals(g.data||[]);setAdhocList(ai.data||[]);
-      setObTransactions(ot.data||[]);setObMappings(om.data||[]);setDebts(db.data||[]);setPlans(pl.data||[]);setOneoffs(oo.data||[]);setSavings(sv.data||[]);setDebtPayments(dp.data||[]);
+      setObTransactions(ot.data||[]);setObMappings(om.data||[]);setDebts(db.data||[]);setPlans(pl.data||[]);setOneoffs(oo.data||[]);setSavings(sv.data||[]);setDebtPayments(dp.data||[]);setBudgetReviews(br.data||[]);
     }
     setLoading(false);
   },[generateDemoData]);
@@ -2077,7 +2173,7 @@ function App(){
   if(!session&&new URLSearchParams(window.location.search).get('page')==='terms')return React.createElement('div',{className:'max-w-3xl mx-auto px-4 py-8'},React.createElement(Terms,{onBack:()=>{window.location.href='/';}}));
   if(!session)return React.createElement(Login);
 
-  const shared={categories,items,allItems,months,actuals,monthBudgets,adhocList,goals,selectedMonth,setSelectedMonth,refresh,obTransactions,obMappings,debts,plans,oneoffs,savings,debtPayments,patchMappings:fn=>setObMappings(prev=>fn(prev))};
+  const shared={categories,items,allItems,months,actuals,monthBudgets,adhocList,goals,selectedMonth,setSelectedMonth,refresh,obTransactions,obMappings,debts,plans,oneoffs,savings,debtPayments,budgetReviews,patchMappings:fn=>setObMappings(prev=>fn(prev))};
 
   if(loading)return React.createElement('div',{className:'min-h-screen flex flex-col items-center justify-center gap-4 bg-slate-100'},
     React.createElement(Spinner),React.createElement('p',{className:'text-slate-600 font-medium'},'Loading Reay Family Budget…')

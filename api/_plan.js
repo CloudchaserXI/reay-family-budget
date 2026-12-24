@@ -1,4 +1,4 @@
-import { workingDayOnOrBefore, nextMonthStart } from './_enablebanking.js';
+import { workingDayOnOrBefore, nextMonthStart, allRows } from './_enablebanking.js';
 // Monthly plan: gathers everything the household budget knows about the month
 // just closed and the month in progress, asks Claude for a structured plan
 // (review, debt payments, goal allocations, budget tweaks), and stores it as a
@@ -253,10 +253,12 @@ export async function gatherPlanInput(sb, monthId) {
   const nextMonth = months[idx + 1] || null;
   const monthIds = [planMonth.id, priorMonth?.id].filter(Boolean);
 
-  const historyMonths = months.slice(Math.max(0, idx - 6), idx); // closed months, oldest first
+  // An older-history month (history_only) counts only once its bank lines are filed: an empty one would average as zero.
+  const unfilled = await emptyHistoryMonths(sb, months.slice(Math.max(0, idx - 12), idx));
+  const historyMonths = months.slice(Math.max(0, idx - 6), idx).filter((m) => !unfilled.has(m.id)); // closed months, oldest first
   // Habits and averages are judged on usual months only: up to six of them from the last twelve, so one Christmas or one
   // holiday does not set what a normal month should cost.
-  const usualOf = (m) => monthUsual(months, m, goals);
+  const usualOf = (m) => (unfilled.has(m.id) ? { usual: false, why: 'no bank history filed yet' } : monthUsual(months, m, goals));
   const usualMonths = months.slice(Math.max(0, idx - 12), idx).filter((m) => usualOf(m).usual).slice(-6);
   const lookback = [...new Set([...historyMonths, ...usualMonths])];
   const [{ data: histActuals }, { data: histOverrides }] = await Promise.all([
@@ -270,7 +272,7 @@ export async function gatherPlanInput(sb, monthId) {
     sb.from('ob_transaction_mappings').select('month_id, confirmed, ignored').in('month_id', monthIds),
     sb.from('month_oneoffs').select('id, month_id, description, amount, goal_id, paid').in('month_id', monthIds),
     // last bank payment per line before the plan month, for when each direct debit is due
-    sb.from('ob_transaction_mappings').select('item_id, month_id, ob_transactions(transaction_date, amount, description, account_id)').eq('confirmed', true).eq('ignored', false).not('item_id', 'is', null),
+    allRows(() => sb.from('ob_transaction_mappings').select('item_id, month_id, ob_transactions(transaction_date, amount, description, account_id)').eq('confirmed', true).eq('ignored', false).not('item_id', 'is', null).order('id')).then((data) => ({ data })),
     sb.from('debt_payments').select('debt_id, month_id, paid_on, amount, note').eq('month_id', Number(monthId)),
     sb.from('ob_transaction_mappings').select('oneoff_id, ob_transactions(amount, account_id)').eq('confirmed', true).eq('ignored', false).not('oneoff_id', 'is', null),
     priorMonth
@@ -781,6 +783,102 @@ function costOf(usage) {
 // Calls Claude for a structured answer. Tries the preferred settings first (fast mode for the plan); if fast mode is
 // refused (its own rate limit, or not available), retries once at standard speed with the fallback settings, which are
 // chosen to finish inside Vercel's 300-second limit. Logs tokens, speed, time and dollar cost for every call.
+// ── Budget review: a figure for each line from what it really costs ──
+// The household sets its line figures from real spending once a month, before the plan: the plan's day-to-day base is
+// those figures added up, so it is only as good as they are. The page works out averages itself; this asks Claude to
+// read twelve months of each line (usual months marked) and suggest figures, with the reasons and the holes it sees.
+export async function emptyHistoryMonths(sb, months) {
+  const ids = (months || []).filter((m) => m.history_only).map((m) => m.id);
+  if (!ids.length) return new Set();
+  const rows = await allRows(() => sb.from('month_actuals').select('id, month_id').in('month_id', ids).order('id'));
+  const filled = new Set(rows.map((r) => r.month_id));
+  return new Set(ids.filter((id) => !filled.has(id)));
+}
+
+export async function budgetReviewInput(sb, monthId) {
+  const input = await gatherPlanInput(sb, monthId);
+  const [{ data: months }, { data: items }, { data: cats }, { data: goals }] = await Promise.all([
+    sb.from('budget_months').select('id, month_label, month_date, start_date, usual, unusual_note, history_only').order('month_date', { ascending: true }),
+    sb.from('budget_items').select('id, name, category_id, budget_amount, is_active, is_essential, is_holiday').eq('is_active', true).order('sort_order'),
+    sb.from('budget_categories').select('id, name'),
+    sb.from('budget_goals').select('id, name, is_active, trip_from, trip_to'),
+  ]);
+  const idx = months.findIndex((m) => m.id === Number(monthId));
+  const closed = months.slice(Math.max(0, idx - 12), idx);
+  const ids = closed.map((m) => m.id).concat([months[idx].id]);
+  const actuals = await allRows(() => sb.from('month_actuals').select('id, month_id, item_id, actual_amount').in('month_id', ids).order('id'));
+  const act = (mId, itemId) => money(actuals.find((a) => a.month_id === mId && a.item_id === itemId)?.actual_amount);
+  const kindOf = (it) => { const n = ((cats || []).find((c) => c.id === it.category_id)?.name || '').toLowerCase(); return n === 'income' ? 'income' : n.startsWith('fixed') ? 'fixed' : (n.includes('saving') || n.includes('debt')) ? 'commit' : 'variable'; };
+  const unfilled = await emptyHistoryMonths(sb, closed);
+  const usual = new Map(closed.map((m) => [m.id, unfilled.has(m.id) ? { usual: false, why: 'no bank history filed yet' } : monthUsual(months, m, goals)]));
+  const lines = (items || []).filter((it) => !it.is_holiday && kindOf(it) !== 'commit').map((it) => {
+    const ms = closed.filter((m) => !unfilled.has(m.id)).map((m) => { const u = usual.get(m.id); return { month: m.month_label, actual: act(m.id, it.id), ...(u.usual ? {} : { not_usual: u.why }) }; });
+    const us = closed.filter((m) => usual.get(m.id).usual).slice(-6).map((m) => act(m.id, it.id));
+    return { item_id: it.id, name: it.name, kind: kindOf(it), essential: !!it.is_essential, figure_now: money(it.budget_amount), months: ms, usual_month_average: us.length ? money(us.reduce((t, v) => t + v, 0) / us.length) : null, usual_months_counted: us.length, this_month_so_far: act(months[idx].id, it.id) };
+  }).filter((l) => l.figure_now || l.months.some((m) => m.actual) || l.this_month_so_far);
+  const hist = closed.filter((m) => m.history_only && !unfilled.has(m.id)).map((m) => m.month_label);
+  return {
+    month: input.plan_month.label, today: input.today, days: { elapsed: input.plan_month.days_elapsed, total: input.plan_month.days_total },
+    household_notes: input.household_notes,
+    older_history: hist.length ? { months: hist, note: 'filed automatically from the bank, never reviewed line by line: a fair guess per line, some lines set aside' } : null,
+    usual_months: { counted: closed.filter((m) => usual.get(m.id).usual).slice(-6).map((m) => m.month_label), left_out: closed.filter((m) => !usual.get(m.id).usual && !unfilled.has(m.id)).map((m) => ({ month: m.month_label, because: usual.get(m.id).why })) },
+    allowance_rule: { base: 'the day-to-day figures added up', scale: input.spending_allowance_guide?.scale, this_month: { income_expected: input.spending_allowance_guide?.income_expected, fixed_expected: input.spending_allowance_guide?.fixed_expected, commitments: input.spending_allowance_guide?.commitments_this_month?.total, free: input.spending_allowance_guide?.free_after_one_offs_and_commitments, base: input.spending_allowance_guide?.base, allowance: input.spending_allowance_guide?.allowance_for_month } },
+    goals: input.goals, debts: (input.debts || []).map((d) => ({ name: d.name, balance: d.balance, apr: d.apr, min_payment: d.min_payment })),
+    lines,
+  };
+}
+
+const BUDGET_REVIEW = `You help the Reay household set the monthly figure for each budget line from what it really costs, so the budget matches their life. They review these figures once a month before the monthly plan: the plan's day-to-day spending money starts from the day-to-day (variable) figures added up, then shares out what is left between spending, cards and savings on a sliding scale. Figures that are too low make the plan promise money to cards and savings that is really spent.
+
+Data: each line with up to twelve closed months (oldest first), its usual_month_average (usual months only: up to six), this month so far, and its figure now. A month marked not_usual (the run-up to Christmas, a week or more away, or marked by hand) is real spending but not a normal month: never base a figure on it. "older_history" months were filed automatically from the bank and are a fair guess, not exact.
+
+For each line whose figure should change, give a figure and one plain reason (at most 20 words, with the evidence, e.g. "usual months £640 to £690; Christmas left out").
+- Variable essentials (food, petrol, pet food, childcare extras): the realistic usual average, rounded to £5 (£10 above £300).
+- Variable lifestyle lines (outings, takeaways, misc, Amazon, hobbies): start from the usual average. You may suggest a deliberate figure up to about 20% below it when the totals do not fit, and say so; never a figure they have not come near.
+- A line that only spends at certain times of year (Christmas shopping, gifts, annual renewals): a monthly set-aside of a year's cost divided by twelve, and say that.
+- A line that is really a debt or a goal payment (buy now pay later, renovations paid from a goal): say so in issues; suggest the figure that is really leaving each month.
+- Fixed lines (direct debits): the latest regular payment, to the penny. Income lines: what usually arrives, net, to the pound; say if it varies.
+- A line with no figure and steady spending needs one. Leave out lines under £10 a month and changes smaller than £10 or 5%.
+- With fewer than three usual months behind a line, mark it provisional.
+
+Then the totals: add up the day-to-day figures as they would be with your suggestions, and compare them with what a usual month leaves after income less fixed costs (use the income and fixed lines' usual figures, not this month's if this month is unusual). Say plainly in summary whether the figures fit, and if not by how much a month.
+
+issues: up to six short points about holes in the budget itself that would make the plan wrong (missing data, lines that hide debt, a card whose spending is not seen, a catch-all line too big to manage, income that varies). Plain English, British spelling, no jargon, no financial advice beyond budgeting. Never invent figures that are not in the data.`;
+
+const BUDGET_REVIEW_SCHEMA = {
+  type: 'object', additionalProperties: false,
+  required: ['summary', 'totals', 'lines', 'issues'],
+  properties: {
+    summary: { type: 'string', description: 'Two or three sentences: what the figures say and whether they fit.' },
+    totals: { type: 'object', additionalProperties: false, required: ['day_to_day_now', 'day_to_day_suggested', 'usual_income', 'usual_fixed', 'left_after_fixed'],
+      properties: { day_to_day_now: { type: 'number' }, day_to_day_suggested: { type: 'number' }, usual_income: { type: 'number' }, usual_fixed: { type: 'number' }, left_after_fixed: { type: 'number' } } },
+    lines: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['item_id', 'figure', 'reason', 'confidence'],
+      properties: { item_id: { type: 'integer' }, figure: { type: 'number' }, reason: { type: 'string' }, confidence: { type: 'string', enum: ['firm', 'provisional'] } } } },
+    issues: { type: 'array', items: { type: 'string' } },
+  },
+};
+
+export async function reviewBudget(sb, monthId) {
+  const input = await budgetReviewInput(sb, monthId);
+  const { data } = await askClaude('budget-review', {
+    model: 'claude-opus-5-5',
+    max_tokens: 16000,
+    system: BUDGET_REVIEW,
+    output_config: { effort: 'medium', format: { type: 'json_schema', schema: BUDGET_REVIEW_SCHEMA } },
+    fallbacks: 'default',
+    messages: [{ role: 'user', content: `Review the line figures for "${input.month}". Today is ${input.today}.\n\nData:\n${JSON.stringify(input, null, 1)}` }],
+  });
+  if (data.stop_reason === 'refusal') throw new Error(`Claude declined (${data.stop_details?.category || 'unknown'})`);
+  if (data.stop_reason === 'max_tokens') throw new Error('The review ran out of room before it finished. Press it again.');
+  const text = (data.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('').trim();
+  const out = JSON.parse(text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, ''));
+  const known = new Set(input.lines.map((l) => l.item_id));
+  const review = { ...out, lines: (out.lines || []).filter((l) => known.has(l.item_id) && Number.isFinite(Number(l.figure)) && Number(l.figure) >= 0).map((l) => ({ ...l, figure: money(l.figure) })) };
+  const { data: saved, error } = await sb.from('budget_reviews').insert({ month_id: Number(monthId), review }).select('id, created_at').single();
+  if (error) throw error;
+  return { id: saved.id, created_at: saved.created_at, month_id: Number(monthId), review };
+}
+
 async function askClaude(label, body, fallback) {
   const send = (b) => fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',

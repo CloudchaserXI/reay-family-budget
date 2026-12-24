@@ -69,6 +69,7 @@ const makeSb = (row) => {
       not(c, op, v) { if (op === 'is' && v === null) rows = rows.filter((r) => r[c] !== null && r[c] !== undefined); return api; },
       order(c, o = {}) { rows.sort((a, b) => (a[c] > b[c] ? 1 : -1) * (o.ascending === false ? -1 : 1)); return api; },
       limit(n) { rows = rows.slice(0, n); return api; },
+      range(a, b) { rows = rows.slice(a, b + 1); return api; },
       update(v) { written.push({ table, v }); return { eq: async () => ({ error: null }) }; },
       maybeSingle() { return Promise.resolve({ data: rows[0] || null }); },
       then(res, rej) { return Promise.resolve({ data: rows }).then(res, rej); },

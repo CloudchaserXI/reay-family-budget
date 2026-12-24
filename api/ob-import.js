@@ -1,4 +1,4 @@
-import { createSupabase, verifyUser, monthIdFor, ensureMonthsThrough, dropAlreadyHeld } from './_enablebanking.js';
+import { createSupabase, verifyUser, monthIdFor, ensureMonthsThrough, dropAlreadyHeld, allRows } from './_enablebanking.js';
 import { parseStatementCsv } from './_statement.js';
 import { categoriseTransactions } from './_categorise.js';
 import { fileCardPayments, cardUidsFor } from './_lunchflow.js';
@@ -139,13 +139,9 @@ async function matchRemaining(sb, userId) {
     .from('budget_months')
     .select('id, month_label, month_date, start_date')
     .order('month_date', { ascending: true });
-  const { data: mappedRows } = await sb.from('ob_transaction_mappings').select('transaction_id').eq('user_id', userId);
+  const mappedRows = await allRows(() => sb.from('ob_transaction_mappings').select('transaction_id').eq('user_id', userId).order('id'));
   const mappedIds = new Set((mappedRows || []).map((m) => m.transaction_id));
-  const { data: txs } = await sb
-    .from('ob_transactions')
-    .select('id, description, amount, currency, transaction_date, account_id')
-    .eq('user_id', userId)
-    .order('transaction_date', { ascending: true });
+  const txs = await allRows(() => sb.from('ob_transactions').select('id, description, amount, currency, transaction_date, account_id').eq('user_id', userId).order('transaction_date', { ascending: true }).order('id'));
   // Money a card received is skipped, exactly as the daily pull does it.
   const waiting = (txs || []).filter((t) => !mappedIds.has(t.id) && monthIdFor(months || [], t.transaction_date));
   const unmapped = await fileCardPayments(sb, { userId, transactions: waiting, months: months || [], cardUids: await cardUidsFor(sb, userId) });

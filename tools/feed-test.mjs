@@ -27,7 +27,7 @@ for (const f of fs.readdirSync(src)) {
     s = s.slice(0, a) + 'export function createSupabase() { return Promise.resolve(globalThis.__sb); }' + s.slice(b);
   }
   if (f === '_categorise.js') s = `export const AUTO_CONFIRM = 0.9; export const normaliseDescription = (d) => String(d||'').toUpperCase(); export async function learnRule() {} export async function categoriseTransactions(sb, { transactions }) { globalThis.__categorised = transactions.length; return { mapped: transactions.length, autoConfirmed: 0, byRule: 0, ignored: 0, remaining: 0, errors: [] }; }`;
-  if (f === '_plan.js') s = `export async function generatePlan() { return {}; } export async function generateCheckin() { return {}; } export async function reworkPlan() { return { plan: {} }; }`;
+  if (f === '_plan.js') s = `export async function generatePlan() { return {}; } export async function generateCheckin() { return {}; } export async function reworkPlan() { return { plan: {} }; } export async function reviewBudget() { return {}; }`;
   fs.writeFileSync(path.join(dst, f), s);
 }
 
@@ -44,14 +44,16 @@ function makeDb(tables) {
     let payload = null;
     let conflict = null;
     let wantRows = false;
-    let orderBy = null;
+    let orderBy = [];
     let lim = null;
+    let rng = null;
     const match = (r) => filters.every((f) => f(r));
     const run = () => {
       if (op === 'select') {
         let rows = db[t].filter(match);
-        if (orderBy) rows = [...rows].sort((a, b) => (a[orderBy.c] > b[orderBy.c] ? 1 : a[orderBy.c] < b[orderBy.c] ? -1 : 0) * (orderBy.asc ? 1 : -1));
+        if (orderBy.length) rows = [...rows].sort((a, b) => { for (const o of orderBy) { const d = (a[o.c] > b[o.c] ? 1 : a[o.c] < b[o.c] ? -1 : 0) * (o.asc ? 1 : -1); if (d) return d; } return 0; });
         if (lim != null) rows = rows.slice(0, lim);
+        rows = rng ? rows.slice(rng[0], rng[1] + 1) : rows.slice(0, 1000); // Supabase: 1,000 rows a request
         return { data: clone(rows), error: null };
       }
       if (op === 'update') { const rows = db[t].filter(match); rows.forEach((r) => Object.assign(r, clone(payload))); return { data: wantRows ? clone(rows) : null, error: null }; }
@@ -75,7 +77,8 @@ function makeDb(tables) {
       gte(c, v) { filters.push((r) => r[c] >= v); return api; },
       like(c, pat) { const re = new RegExp('^' + pat.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/%/g, '.*') + '$'); filters.push((r) => re.test(r[c] || '')); return api; },
       ilike(c, pat) { return api.like(c, pat); },
-      order(c, o = {}) { orderBy = { c, asc: o.ascending !== false }; return api; },
+      order(c, o = {}) { orderBy.push({ c, asc: o.ascending !== false }); return api; },
+      range(a, b) { rng = [a, b]; return api; },
       limit(n) { lim = n; return api; },
       update(p) { op = 'update'; payload = p; return api; },
       delete() { op = 'delete'; return api; },
@@ -108,6 +111,7 @@ globalThis.fetch = async (url, opts = {}) => {
   const m = p.match(/^\/accounts\/(\d+)\/(transactions|balance)$/);
   if (!m) return reply(404, { error: 'Not found', message: 'no' });
   const id = Number(m[1]);
+  if (m[2] === 'transactions' && LF.refuseFrom && u.searchParams.get('from') <= LF.refuseFrom) return reply(400, { error: 'Bad Request', message: 'Date range not available' });
   if (LF.expired?.includes(id)) return reply(400, { error: 'Bad Request', message: 'Bank connection expired — user must reconnect' });
   if (m[2] === 'balance') return reply(200, { balance: { amount: LF.balances[id] ?? 0, currency: 'GBP' } });
   return reply(200, { transactions: LF.tx[id] || [], total: (LF.tx[id] || []).length }); // ignores from/to on purpose
@@ -380,6 +384,25 @@ db.budget_goals = [{ id: 1, name: 'Emergency Fund', current_amount: 2000, goal_t
 db.month_oneoffs = [{ id: 1, month_id: 2, description: 'Car Service', amount: 350, paid: false }, { id: 2, month_id: 2, description: 'Payment towards Home Improvement (from the plan)', amount: 546.67, goal_id: 3, paid: false }, { id: 3, month_id: 2, description: 'Payment towards SA Trip (from the plan)', amount: 600, goal_id: 6, paid: false }];
 r = await call(plan, { body: { action: 'reopen', monthId: 2 } });
 check('older confirmed plan: put back from the plan itself', r.success && db.budget_items.find((i) => i.id === 23).budget_amount === 20 && db.month_budgets.find((b) => b.item_id === 23).budget_amount === 20 && db.month_budgets.find((b) => b.item_id === 40).budget_amount === 0 && db.month_oneoffs.map((o) => o.description).join() === 'Car Service' && db.budget_goals[0].current_amount === 2000, JSON.stringify({ u: r.undone, o: db.month_oneoffs.map((o) => o.description), mb: db.month_budgets }));
+
+// 12. past 1,000 lines nothing already filed is filed again; older history the bank refuses does not stop today's lines
+db = fresh();
+await call(status, { body: { action: 'lf-save', accounts: roles } });
+r = await call(pull);
+const filedBefore = db.ob_transaction_mappings.length;
+for (let i = 0; i < 1200; i++) {
+  db.ob_transactions.push({ id: 5000 + i, user_id: 'one', provider_transaction_id: 'csv:old' + i, account_id: 'csv', transaction_date: '2026-11-0' + (1 + (i % 9)), description: 'OLD ' + i, amount: -1 });
+  db.ob_transaction_mappings.push({ id: 9000 + i, user_id: 'one', transaction_id: 5000 + i, oneoff_id: null });
+}
+r = await call(pull);
+check('with 1,200 more lines already filed, only the three still unfiled go to be matched', globalThis.__categorised === 3 && db.ob_transaction_mappings.length === filedBefore + 1200, String(globalThis.__categorised));
+db.ob_connections[0].accounts.find((a) => a.uid === '101').backfill_from = '2025-11-25';
+LF.refuseFrom = '2025-12-31';
+LF.tx[101].push({ id: 'tnew', accountId: 101, amount: -7.5, currency: 'GBP', date: '2026-12-01', description: 'NEW TODAY' });
+r = await call(pull);
+const acc101 = db.ob_connections[0].accounts.find((a) => a.uid === '101');
+check('history refused: noted once, not asked again, and today\'s lines still come in', !acc101.backfill_from && /^2025-11-25: /.test(acc101.backfill_failed || '') && db.ob_transactions.some((t) => t.provider_transaction_id === 'lf:tnew'), JSON.stringify({ failed: acc101.backfill_failed, from: acc101.backfill_from }));
+LF.refuseFrom = null;
 
 console.log(fails ? '\n' + fails + ' FAILED' : '\nall passed');
 process.exit(fails ? 1 : 0);

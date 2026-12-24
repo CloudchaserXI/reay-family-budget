@@ -1,3 +1,5 @@
+import { adjustActual, monthIdFor, syncIncomeBudget, settleFixedPeriods, earlyPayMonth, allRows } from './_enablebanking.js';
+
 // Trips: a paying-off goal with trip dates. Day-to-day spending while away goes on the holiday line (budget_items
 // .is_holiday) instead of Food, Outings and the rest, so a holiday month does not distort the usual lines. Regular
 // payments carry on as normal: a payee filed on the same line in two or more of the months before the trip (the gym,
@@ -10,7 +12,7 @@ export async function tripFiling(sb, items) {
   const { data: cats } = await sb.from('budget_categories').select('id, name');
   const kind = (it) => { const n = ((cats || []).find((c) => c.id === it.category_id)?.name || '').toLowerCase(); return n === 'income' ? 'income' : n.startsWith('fixed') ? 'fixed' : (n.includes('saving') || n.includes('debt')) ? 'commit' : 'variable'; };
   const dayToDay = new Set((items || []).filter((it) => kind(it) === 'variable' && !it.is_holiday).map((it) => it.id));
-  const { data: past } = await sb.from('ob_transaction_mappings').select('item_id, month_id, ob_transactions(description, transaction_date)').eq('confirmed', true).eq('ignored', false).not('item_id', 'is', null);
+  const past = await allRows(() => sb.from('ob_transaction_mappings').select('item_id, month_id, ob_transactions(description, transaction_date)').eq('confirmed', true).eq('ignored', false).not('item_id', 'is', null).order('id'));
   const tripOf = (tx) => (parseFloat(tx.amount) < 0 ? active.find((t) => tx.transaction_date >= t.trip_from && tx.transaction_date <= t.trip_to) : null);
   const regular = (trip, description, itemId) => {
     const pattern = normaliseDescription(description);
@@ -30,9 +32,9 @@ export async function tripFiling(sb, items) {
 // (description -> budget line, or ignore), then asks Claude about whatever is
 // left, stores one mapping per transaction, and rolls confirmed matches into
 // month_actuals once. Used by ob-import (CSV) and ob-pull (API).
-import { adjustActual, monthIdFor, syncIncomeBudget, settleFixedPeriods, earlyPayMonth } from './_enablebanking.js';
 
 export const AUTO_CONFIRM = 0.9;
+export const HISTORY_CONFIDENCE = 0.5; // older history: a fair match is good enough for an average
 const BATCH = 20;
 
 // Bank descriptions vary by reference numbers and store codes
@@ -83,6 +85,11 @@ export async function categoriseTransactions(sb, { transactions, items, months, 
   const { data: ruleRows } = await sb.from('ob_descriptor_rules').select('id, pattern, action, item_id, review_credits');
   const rules = new Map((ruleRows || []).map((r) => [r.pattern, r]));
   const trip = await tripFiling(sb, items);
+  // Older bank history (budget_months.history_only) is filed for the averages, never reviewed line by line: Claude's best
+  // match counts when it is at least fairly sure, anything else is set aside (ignored, its guess kept), nothing waits.
+  const { data: histRows } = await sb.from('budget_months').select('id').eq('history_only', true);
+  const historyIds = new Set((histRows || []).map((m) => m.id));
+  const isHistory = (tx) => historyIds.has(monthIdFor(months, tx.transaction_date));
   const placeFor = (tx, itemId) => (trip && itemId ? trip.lineFor(tx, itemId) : itemId);
 
   const saveMapping = async (tx, { itemId, confidence, source, confirmed, ignored }) => {
@@ -115,7 +122,7 @@ export async function categoriseTransactions(sb, { transactions, items, months, 
   for (const tx of transactions) {
     const rule = rules.get(normaliseDescription(tx.description));
     // Money in from a payee marked review_credits (e.g. Charlie: savings back or a Vinted sale) is suggested, never confirmed.
-    if (rule && rule.review_credits && parseFloat(tx.amount) > 0 && rule.action !== 'ignore') {
+    if (rule && rule.review_credits && parseFloat(tx.amount) > 0 && rule.action !== 'ignore' && !(isHistory(tx) && validItemIds.has(rule.item_id))) {
       await saveMapping(tx, { itemId: validItemIds.has(rule.item_id) ? rule.item_id : null, confidence: 0.5, source: 'rule-review', confirmed: false, ignored: false });
       continue;
     }
@@ -171,6 +178,15 @@ export async function categoriseTransactions(sb, { transactions, items, months, 
       // family member look alike on a statement, and a wrong income figure
       // would also rewrite the month's income budget.
       const autoConfirmed = Boolean(itemId) && confidence >= AUTO_CONFIRM && !incomeItemIds.has(itemId);
+      if (isHistory(tx)) {
+        if (source === 'pending') continue; // Claude unavailable: left unmapped, tried again next time
+        const counts = Boolean(itemId) && confidence >= HISTORY_CONFIDENCE;
+        const ok = await saveMapping(tx, { itemId, confidence, source: counts ? 'history' : 'history-skip', confirmed: counts, ignored: !counts });
+        if (ok && counts) out.autoConfirmed++;
+        if (ok && !counts) out.ignored++;
+        if (ok && counts && confidence >= AUTO_CONFIRM && !incomeItemIds.has(itemId) && (!trip || itemId !== trip.holidayId)) await learnRule(sb, { description: tx.description, itemId, action: 'map', source: 'ai' });
+        continue;
+      }
       const ok = await saveMapping(tx, { itemId, confidence, source, confirmed: autoConfirmed, ignored: false });
       if (ok && autoConfirmed) {
         out.autoConfirmed++;

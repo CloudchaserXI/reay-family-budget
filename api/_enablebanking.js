@@ -324,14 +324,26 @@ export async function syncIncomeBudget(sb, monthId, itemId, { knownIncome = fals
 // Keys of the user's stored transactions from OTHER sources, so a line that came
 // in by CSV is not stored again when the bank API delivers it (and the reverse).
 // Key = date | absolute amount | description with digits and punctuation stripped.
+// Supabase returns at most 1,000 rows a request. Reads that can grow past that (bank lines, their filings) go through
+// here a page at a time; the query must have a stable order (end it with .order('id')).
+export async function allRows(makeQuery, pageSize = 1000) {
+  const out = [];
+  for (let from = 0; ; from += pageSize) {
+    const { data, error } = await makeQuery().range(from, from + pageSize - 1);
+    if (error) throw error;
+    out.push(...(data || []));
+    if (!data || data.length < pageSize) return out;
+  }
+}
+// Long lists of ids go in pieces: an .in() filter travels in the address, which has a length limit.
+export function chunks(list, size = 200) { const out = []; for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size)); return out; }
+
 export function crossSourceKey(dateStr, amount, description) {
   const desc = String(description || '').toUpperCase().replace(/[^A-Z0-9&]+/g, ' ').split(' ').filter((t) => t && !/\d/.test(t)).join(' ').trim();
   return `${dateStr}|${Math.abs(parseFloat(amount) || 0).toFixed(2)}|${desc}`;
 }
 export async function crossSourceKeys(sb, userId, { excludePrefix, fromDate }) {
-  let q = sb.from('ob_transactions').select('provider_transaction_id, transaction_date, amount, description').eq('user_id', userId);
-  if (fromDate) q = q.gte('transaction_date', fromDate);
-  const { data } = await q;
+  const data = await allRows(() => { let q = sb.from('ob_transactions').select('provider_transaction_id, transaction_date, amount, description').eq('user_id', userId); if (fromDate) q = q.gte('transaction_date', fromDate); return q.order('id'); });
   const keys = new Set();
   for (const t of data || []) {
     if (excludePrefix && String(t.provider_transaction_id).startsWith(excludePrefix)) continue;
@@ -356,7 +368,7 @@ export async function dropAlreadyHeld(sb, userId, rows, { fromDate, otherSource,
   if (!rows.length) return rows;
   const earliest = rows.reduce((m, r) => (dateOf(r) < m ? dateOf(r) : m), dateOf(rows[0]));
   const from = new Date(new Date((fromDate && fromDate < earliest ? fromDate : earliest) + 'T00:00:00Z').getTime() - 4 * 864e5).toISOString().slice(0, 10);
-  const { data } = await sb.from('ob_transactions').select('id, provider_transaction_id, transaction_date, amount, description, feed_twin_id, split_total, split_of').eq('user_id', userId).gte('transaction_date', from);
+  const data = await allRows(() => sb.from('ob_transactions').select('id, provider_transaction_id, transaction_date, amount, description, feed_twin_id, split_total, split_of').eq('user_id', userId).gte('transaction_date', from).order('id'));
   const isCsv = (id) => String(id).startsWith('csv:');
   const pairing = otherSource === 'csv'; // feed rows against held statement lines
   const wording = (v) => String(v || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
