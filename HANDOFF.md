@@ -126,7 +126,14 @@ One job per tab; anything that duplicates another tab gets removed.
   - **"Ask Claude to suggest figures"** → `POST /api/plan {action:'budget-review'}` → `reviewBudget` in `_plan.js` (Opus 5.5, medium effort, JSON schema). Input `budgetReviewInput`: each line's 12 months with usual flags, the allowance rule, goals, debts, household notes (about 5k tokens). Returns summary, totals, per-line figure + reason + firm/provisional, and up to six issues; stored in `budget_reviews` (RLS family only). Unknown items and negative figures are dropped. Claude's figure replaces the app's own for that line while the review is the latest for the month. Hidden in the demo.
   - **Plan tab → "Before you plan":** bank lines waiting, budget figures out of line, one-offs and goals entered. Hidden once the plan is confirmed. History months are left out of the Plan tab's month picker; the Budget tab marks them "(history)".
   - **Tests:** decide-test section 9 (history filing, 5 checks, 69 in all); feed-test section 12 (1,200 filed lines past the limit; refused history). Review call checked with a pretend Claude reply on real data. Cache v69.
-  - **Holes found in the real data** (reported to Jarryd in chat 24 Dec, questions open): day-to-day figures add up to far less than real day-to-day spending, with several steady lines carrying no figure (Outtings, Misc, Amazon, Takeaways, BNPL); income standing figures differ from real pay; House Renovations line vs the Home Improvement goal; BNPL is debt without a balance; Amazon Barclaycard not in the feed. A database access question is open with Jarryd (kept out of this public repo).
+  - **Jarryd's answers, 24 Dec, applied:**
+    - Database access: the leftover open policies are dropped (migration `drop_public_all_policies`); tested: no sign-in reads 0 rows, a family sign-in reads and writes as before.
+    - His pay varies: his standing figure is now a cautious one (his 10% contingency). The review never suggests a new figure for pay whose last three months differ by more than 10%, and Claude is told not to raise it. Each month still uses the pay that arrives.
+    - House Renovations is the same money as the Home Improvement goal: the line moved to Savings & debt, November's six payments are tagged to the goal as already counted (the goal's balance did not change). The learned rule that sent every cash withdrawal at one machine to this line is deleted.
+    - Christmas: goal "Christmas 2027" (saving up, Should, due 1 Dec 2027) and December still left out of averages. While a Christmas goal is active the Christmas line gets no figure of its own.
+    - Buy Now Pay Later stays a line, not a debt: suggested figure is last month's instalments, 0 when none went out.
+    - A trip with no extra amount means the family expects a normal month's spending; the plan no longer questions it. He enters the South Africa dates himself. Cache v70.
+  - **Still open:** day-to-day figures are far below real spending until the review is used; the learned rule "PAYPAL PAYMENT" files every PayPal payment as Buy Now Pay Later; Amazon Barclaycard is not in the feed; older history waits for the next pull.
 - **Goal payments by transfer, split payments, editable one-offs, an Amazon line: 12 Dec.** From Jarryd after the first real rework.
   - **Split a payment** (Banking review → "Split" under a line): parts in pounds that must add up to the payment. The first part keeps the line's row and remembers the whole (`ob_transactions.split_total`); the others are new rows of the same date, wording and account pointing to it (`split_of`, `provider_transaction_id` + `#split-…`). Each part then waits in review and is filed on its own (a budget line or a one-off). Whatever the line counted for is undone first. Filing a part teaches no rule. `dropAlreadyHeld` compares the whole payment and ignores the other parts, so a statement or the feed never brings the payment in again; the pull never rewrites a line it already holds.
   - **Goal payments paid by transfer** (`fileGoalPayments` in `api/_decide.js`, run after every pull and import): a line the family-transfer rule filed on Goals Funding that is exactly one unpaid "Payment towards … (from the plan)" of its month, or exactly all of them together, is filed against them instead (split when it covers several). Only lines filed by a rule are touched. January and February will each carry Home Improvement £670 + SA trip £775 = £1,445: one transfer of exactly that, or of either amount, is filed by itself; any other amount stays on Goals Funding and needs a split by hand.
@@ -316,7 +323,7 @@ Each item has a "done when" so the next session can pick one and finish it.
 **P2 — later / optional**
 - [x] Bank feed: Enable Banking dropped (no UK coverage for these banks); Lunch Flow built 1 Dec. `ob-pull` on demand and every other route are restricted to the household's logins.
 - [ ] Test the AI savings panel across a tight / average / strong month and tune the prompt. Consider moving it from Haiku 4.5 to the current generation (`claude-haiku-5-5` or `claude-opus-5-5`).
-- [ ] Drop the leftover `public_all` RLS policies (section 7) once the logged-in app is confirmed never to query before the session is set.
+- [x] Leftover open RLS policies dropped 24 Dec 2026.
 - [ ] Tailwind via CDN prints a "not for production" console warning. Fine for a private app.
 - [ ] Nice-to-haves from `CONTEXT.md`: export, dark mode, read-only share link.
 
@@ -382,7 +389,7 @@ Things in the data that look like mistakes or need a decision (raise with Jarryd
 
 **Database access** — the Supabase MCP (`execute_sql`, `list_tables`, `apply_migration`) works against project `pajlrdnhldmixcxbfqis`. Use `apply_migration` for DDL so it is recorded. Run `get_advisors` after schema changes.
 
-**Row-level security** — budget tables have two policies: `reay_family_only` (authenticated, email in the two-address list) and, on five of them, a leftover `public_all` (anon, everything). The anon key can therefore still read and write `budget_categories`, `budget_items`, `budget_months`, `month_actuals`, `budget_goals`. `ob_*` tables are per-user by `auth.uid()`; the API routes write to them with the service-role key after verifying the caller's token.
+**Row-level security** — budget tables have one policy, `reay_family_only` (authenticated, email in the two-address list). `ob_*` tables are per-user by `auth.uid()`; the API routes write to them with the service-role key after verifying the caller's token. New tables need the same policy.
 
 ---
 

@@ -608,9 +608,13 @@ function lineFigures(d,month){
     const last=prev?act(prev.id,it.id):null;const lastUnusual=prev?!isUsual(prev):false;
     const thisM=act(month.id,it.id);
     let sg=null,why='';
-    if(k==='variable'){if(avg!=null&&(avg>=10||now>=10)){const r=avg>=300?Math.round(avg/10)*10:avg>=50?Math.round(avg/5)*5:Math.round(avg);if(Math.abs(r-now)>=Math.max(20,now*0.1)){sg=r;why='average of '+vals.length+' usual month'+(vals.length===1?'':'s');}}}
+    // Buy now pay later is set instalments, not a habit: last month's payments are the guide, and none means it has finished.
+    // A Christmas line has no figure of its own while an active Christmas goal is saving for it.
+    if(k==='variable'&&/buy now|pay later|bnpl/i.test(it.name)){if(last!=null&&Math.abs(last-now)>=1){sg=Math.round(last*100)/100;why=last?'instalments that went out last month; 0 once they finish':'no instalments last month, so it looks finished';}}
+    else if(k==='variable'&&/christmas|xmas/i.test(it.name)&&goals.some(g=>g.is_active!==false&&/christmas|xmas/i.test(g.name))){if(now>0){sg=0;why='the Christmas goal saves for this';}}
+    else if(k==='variable'){if(avg!=null&&(avg>=10||now>=10)){const r=avg>=300?Math.round(avg/10)*10:avg>=50?Math.round(avg/5)*5:Math.round(avg);if(Math.abs(r-now)>=Math.max(20,now*0.1)){sg=r;why='average of '+vals.length+' usual month'+(vals.length===1?'':'s');}}}
     else if(k==='fixed'){const paid=[...closed].reverse().map(m=>act(m.id,it.id)).find(v=>v>0);if(paid&&Math.abs(paid-now)>=Math.max(0.25,now*0.01)){sg=Math.round(paid*100)/100;why='what it last paid';}}
-    else if(k==='income'&&now>0){const paid=[...closed].reverse().map(m=>act(m.id,it.id)).filter(v=>v>0).slice(0,3);if(paid.length){const med=[...paid].sort((a,b)=>a-b)[Math.floor(paid.length/2)];const r=Math.round(med);if(Math.abs(r-now)>=Math.max(20,now*0.02)){sg=r;why='usual pay over the last '+paid.length+' month'+(paid.length===1?'':'s');}}}
+    else if(k==='income'&&now>0){const paid=[...closed].reverse().map(m=>act(m.id,it.id)).filter(v=>v>0).slice(0,3);if(paid.length&&Math.max(...paid)-Math.min(...paid)<=Math.max(...paid)*0.1){/* pay that varies keeps the cautious figure set by hand */const med=[...paid].sort((a,b)=>a-b)[Math.floor(paid.length/2)];const r=Math.round(med);if(Math.abs(r-now)>=Math.max(20,now*0.02)){sg=r;why='usual pay over the last '+paid.length+' month'+(paid.length===1?'':'s');}}}
     const c=byClaude.get(it.id);
     if(c){if(Math.abs(c.figure-now)>=0.005){sg=c.figure;why=c.reason+(c.confidence==='provisional'?' (provisional)':'');}else sg=null;}
     return{item:it,k,now,last,lastUnusual,thisM,avg,n:vals.length,sg,why,byClaude:!!c};
