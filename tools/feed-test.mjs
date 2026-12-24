@@ -61,6 +61,10 @@ function makeDb(tables) {
       if (op === 'insert' || op === 'upsert') {
         const list = Array.isArray(payload) ? payload : [payload];
         const out = [];
+        if (op === 'upsert' && conflict) { // as Postgres does: one batch may not hold the same key twice, and nothing of it is stored
+          const ks = list.map((p) => conflict.split(',').map((k) => String(p[k])).join('|'));
+          if (globalThis.__refuseSave === t || new Set(ks).size !== ks.length) return { data: null, error: { code: '21000', message: 'ON CONFLICT DO UPDATE command cannot affect row a second time' } };
+        }
         for (const p of list) {
           let row = null;
           if (op === 'upsert' && conflict) { const keys = conflict.split(','); row = db[t].find((r) => keys.every((k) => String(r[k]) === String(p[k]))); }
@@ -413,6 +417,33 @@ db.ob_connections[0].accounts.find((a) => a.uid === '101').read_to = '2026-12-08
 LF.tx[101].push({ id: 'tlate', accountId: 101, amount: -41.37, currency: 'GBP', date: '2026-11-28', description: 'PAYPAL PAYMENT' });
 await call(pull); await call(pull);
 check('a line released ten days late comes in, and only once', db.ob_transactions.filter((t) => t.provider_transaction_id === 'lf:tlate').length === 1 && db.ob_transactions.length === heldNow + 1, String(db.ob_transactions.length - heldNow));
+
+// 14. the real case from 24 Dec 2026: the older history lists a payment twice under one id
+db = fresh();
+await call(status, { body: { action: 'lf-save', accounts: roles } });
+await call(pull);
+const held14 = db.ob_transactions.length;
+const acc14 = (uid) => db.ob_connections[0].accounts.find((a) => a.uid === uid);
+acc14('101').backfill_from = '2026-11-01';
+acc14('102').backfill_from = '2026-11-01';
+const twice = { id: 'trep', accountId: 101, amount: -12.34, currency: 'GBP', date: '2026-11-05', description: 'REPEATED LINE' };
+LF.tx[101].push(twice, { ...twice }, { id: 's1', accountId: 101, amount: -2.5, currency: 'GBP', date: '2026-11-06', description: 'SLUSH HUT' }, { id: 's2', accountId: 101, amount: -2.5, currency: 'GBP', date: '2026-11-06', description: 'SLUSH HUT' });
+// a save that fails: the history stays asked for, on every account
+globalThis.__refuseSave = 'ob_transactions';
+r = await call(pull);
+check('a failed save is reported and the history stays asked for', r.problems.some((p) => /Could not save/.test(p)) && db.ob_transactions.length === held14 && acc14('101').backfill_from === '2026-11-01' && acc14('102').backfill_from === '2026-11-01', JSON.stringify({ p: r.problems, a: acc14('101').backfill_from, c: acc14('102').backfill_from }));
+globalThis.__refuseSave = null;
+r = await call(pull);
+check('the next pull brings it in: a repeated id once, two identical payments both', !r.problems.length && db.ob_transactions.filter((t) => t.provider_transaction_id === 'lf:trep').length === 1 && db.ob_transactions.filter((t) => t.description === 'SLUSH HUT').length === 2 && !acc14('101').backfill_from && !acc14('102').backfill_from && acc14('101').backfilled_from === '2026-11-01', JSON.stringify({ p: r.problems, n: db.ob_transactions.length - held14 }));
+const settled = db.ob_transactions.length;
+LF.tx[101].push({ id: 'tclash', accountId: 101, amount: -1, currency: 'GBP', date: '2026-12-01', description: 'ONE' }, { id: 'tclash', accountId: 101, amount: -9, currency: 'GBP', date: '2026-12-01', description: 'OTHER' });
+r = await call(pull);
+check('one id on two different payments is said out loud, not hidden', r.problems.some((p) => /id another payment already has/.test(p)) && db.ob_transactions.length === settled + 1, JSON.stringify(r.problems));
+// bought on a Thursday, on the statement on the Monday: one payment. Five days apart: two.
+db.ob_transactions.push({ id: 950, user_id: 'one', provider_transaction_id: 'csv:mon', account_id: 'csv', transaction_date: '2026-11-30', description: 'BEIRUT KITCHEN', amount: -5.5 }, { id: 951, user_id: 'one', provider_transaction_id: 'csv:far', account_id: 'csv', transaction_date: '2026-11-30', description: 'FAR APART', amount: -6.6 });
+LF.tx[101].push({ id: 'tthu', accountId: 101, amount: -5.5, currency: 'GBP', date: '2026-11-26', description: 'BEIRUT KITCHEN' }, { id: 'tfar', accountId: 101, amount: -6.6, currency: 'GBP', date: '2026-11-25', description: 'FAR APART' });
+r = await call(pull);
+check('a statement line four days later is the same payment; five days later is not', !db.ob_transactions.some((t) => t.provider_transaction_id === 'lf:tthu') && db.ob_transactions.find((t) => t.id === 950).feed_twin_id === 'lf:tthu' && db.ob_transactions.some((t) => t.provider_transaction_id === 'lf:tfar'));
 
 console.log(fails ? '\n' + fails + ' FAILED' : '\nall passed');
 process.exit(fails ? 1 : 0);

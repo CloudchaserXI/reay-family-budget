@@ -47,6 +47,7 @@ export default async function handler(req, res) {
 
       let allTransactions = [];
       let cardUids = new Set();
+      let readDetails = null;
       if (connection.institution_id === 'lunchflow') {
         // A card is read from the start of the budget month in progress the first time, so that month is whole.
         const today = new Date().toISOString().slice(0, 10);
@@ -58,7 +59,10 @@ export default async function handler(req, res) {
         report.problems.push(...feed.problems);
         report.unassigned += feed.unassigned;
         if (feed.signCheck) report.signCheck = feed.signCheck;
-        await sb.from('ob_connections').update({ accounts: feed.details, last_error: feed.keyProblem || (feed.problems.length ? feed.problems.join(' · ') : null), updated_at: new Date().toISOString() }).eq('user_id', userId);
+        // How far each account has been read is recorded only once its lines are stored (below): if saving fails, the next
+        // pull asks for them again.
+        readDetails = feed.details;
+        await sb.from('ob_connections').update({ accounts: withOldMarks(feed.details, connection.accounts), last_error: feed.keyProblem || (feed.problems.length ? feed.problems.join(' · ') : null), updated_at: new Date().toISOString() }).eq('user_id', userId);
         if (feed.keyProblem) { report.feedError = feed.keyProblem; continue; }
         allTransactions = feed.transactions;
         fromDate = feed.fromDate;
@@ -69,7 +73,7 @@ export default async function handler(req, res) {
         allTransactions = feed.transactions;
       }
 
-      // Lines already held from a CSV import (same wording and amount within 3 days, used once each) are not stored again.
+      // Lines already held from a CSV import (same wording and amount within 4 days, used once each) are not stored again.
       // Card lines are never in a current-account statement, so they are not compared with one.
       const cardRows = allTransactions.filter((t) => cardUids.has(String(t.account_id)));
       const currentRows = allTransactions.filter((t) => !cardUids.has(String(t.account_id)));
@@ -81,13 +85,24 @@ export default async function handler(req, res) {
       allTransactions = allTransactions.filter((t) => monthIdFor(monthsNow, t.transaction_date));
 
       if (allTransactions.length) {
-        // Lines the feed delivered before come back in the three-day overlap: they are left exactly as stored.
+        // Lines the feed delivered before come back in the 14 days read again: they are left exactly as stored.
         const knownIds = new Set();
         for (const ids of chunks(allTransactions.map((t) => t.provider_transaction_id))) {
           const { data: known } = await sb.from('ob_transactions').select('provider_transaction_id').eq('user_id', userId).in('provider_transaction_id', ids);
           for (const k of known || []) knownIds.add(k.provider_transaction_id);
         }
-        const fresh = allTransactions.filter((t) => !knownIds.has(t.provider_transaction_id));
+        // The feed can list a payment twice under one id (two identical payments have an id each), and the database
+        // refuses a batch holding the same id twice: one is kept.
+        const firstOf = new Map();
+        let clashes = 0;
+        for (const t of allTransactions) {
+          if (knownIds.has(t.provider_transaction_id)) continue;
+          const first = firstOf.get(t.provider_transaction_id);
+          if (!first) firstOf.set(t.provider_transaction_id, t);
+          else if (first.amount !== t.amount || first.transaction_date !== t.transaction_date) clashes++;
+        }
+        if (clashes) report.problems.push(clashes + ' line' + (clashes === 1 ? '' : 's') + ' came with an id another payment already has, and ' + (clashes === 1 ? 'was' : 'were') + ' left out');
+        const fresh = [...firstOf.values()];
         if (fresh.length) {
           let upsertError = null;
           for (const part of chunks(fresh, 500)) {
@@ -100,7 +115,7 @@ export default async function handler(req, res) {
         }
       }
       // Bank side done: move the pull window forward even if categorisation fails.
-      await sb.from('ob_connections').update({ last_pull_at: new Date().toISOString() }).eq('user_id', userId);
+      await sb.from('ob_connections').update({ last_pull_at: new Date().toISOString(), ...(readDetails ? { accounts: readDetails } : {}) }).eq('user_id', userId);
 
       const mappedRows = await allRows(() => sb.from('ob_transaction_mappings').select('transaction_id').eq('user_id', userId).order('id'));
       const mappedIds = new Set((mappedRows || []).map((r) => r.transaction_id));
@@ -129,6 +144,19 @@ export default async function handler(req, res) {
     console.error('Pull error:', err.message);
     res.status(500).json({ error: err.message });
   }
+}
+
+// The accounts as just read, but with the old notes of how far each has been read.
+function withOldMarks(details, saved) {
+  const old = new Map((Array.isArray(saved) ? saved : []).map((a) => [a.uid, a]));
+  return details.map((a) => {
+    const out = { ...a };
+    for (const k of ['read_to', 'read_start', 'backfill_from', 'backfilled_from', 'backfill_earliest', 'backfill_failed']) {
+      const v = old.get(a.uid)?.[k];
+      if (v === undefined) delete out[k]; else out[k] = v;
+    }
+    return out;
+  });
 }
 
 // Enable Banking (not used for the UK accounts: it has no Lloyds, Amex or Barclaycard). Kept for a connection made

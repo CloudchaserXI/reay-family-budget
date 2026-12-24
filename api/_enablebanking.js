@@ -367,7 +367,7 @@ export async function crossSourceKeys(sb, userId, { excludePrefix, fromDate }) {
 export async function dropAlreadyHeld(sb, userId, rows, { fromDate, otherSource, dateOf = (r) => r.transaction_date, amountOf = (r) => r.amount, idOf = (r) => r.provider_transaction_id, descOf = (r) => r.description } = {}) {
   if (!rows.length) return rows;
   const earliest = rows.reduce((m, r) => (dateOf(r) < m ? dateOf(r) : m), dateOf(rows[0]));
-  const from = new Date(new Date((fromDate && fromDate < earliest ? fromDate : earliest) + 'T00:00:00Z').getTime() - 4 * 864e5).toISOString().slice(0, 10);
+  const from = new Date(new Date((fromDate && fromDate < earliest ? fromDate : earliest) + 'T00:00:00Z').getTime() - 5 * 864e5).toISOString().slice(0, 10);
   const data = await allRows(() => sb.from('ob_transactions').select('id, provider_transaction_id, transaction_date, amount, description, feed_twin_id, split_total, split_of').eq('user_id', userId).gte('transaction_date', from).order('id'));
   const isCsv = (id) => String(id).startsWith('csv:');
   const pairing = otherSource === 'csv'; // feed rows against held statement lines
@@ -389,7 +389,7 @@ export async function dropAlreadyHeld(sb, userId, rows, { fromDate, otherSource,
   }
   const paired = [];
   const take = (hit, i, r) => { hit.used = true; held.add(i); if (pairing && idOf(r)) paired.push([hit.id, idOf(r)]); };
-  for (const gap of [0, 1, 2, 3]) {
+  for (const gap of [0, 1, 2, 3, 4]) { // 4: bought on a Thursday, on the statement on Monday
     rows.forEach((r, i) => {
       if (held.has(i)) return;
       const pence = penceOf(r);
