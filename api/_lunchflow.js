@@ -144,6 +144,10 @@ export async function fileCardPayments(sb, { userId, transactions, months, cardU
 // of the budget month in progress) the first time. An account given `backfill_from` (a date, set on the stored account)
 // is read once from that date, to bring in older history; the lines already held are skipped and the field is cleared.
 // Returns { keyProblem, transactions, details, fromDate, problems[], balances, cardsUpdated, signCheck }.
+// Booked lines reach the feed days after the date they carry (2 to 4 as a rule in December 2026). Each pull reads this far
+// back again, so a late one is not lost; lines already held are recognised by their id.
+const LATE_DAYS = 14;
+
 export async function pullLunchFlow(sb, connection, { userId, fromDefault, cardFrom }) {
   const out = { keyProblem: null, transactions: [], details: [], fromDate: fromDefault, problems: [], balances: 0, cardsUpdated: 0, signCheck: null, unassigned: 0 };
   const list = await lfAccounts();
@@ -168,14 +172,17 @@ export async function pullLunchFlow(sb, connection, { userId, fromDefault, cardF
     const isCard = acc.role === 'card';
     if (acc.role === 'current' || isCard) {
       const backfill = /^\d{4}-\d{2}-\d{2}$/.test(acc.backfill_from || '') ? acc.backfill_from : null;
-      const from = backfill || (acc.read_to ? minusDays(acc.read_to, 3) : isCard ? (cardFrom || fromDefault) : fromDefault);
+      // Never earlier than where this account was first read from: lines before that were left out on purpose.
+      const start = acc.read_start || acc.backfilled_from || '';
+      const again = acc.read_to ? minusDays(acc.read_to, LATE_DAYS) : null;
+      const usual = again ? (again > start ? again : start) : isCard ? (cardFrom || fromDefault) : fromDefault;
+      const from = backfill || usual;
       if (!isCard && from < out.fromDate) out.fromDate = from; // fromDate is where statement lines are compared from
       let r = await lf(`/accounts/${encodeURIComponent(acc.uid)}/transactions?from=${from}&to=${today}`);
       if (backfill && !r.ok && r.status !== 401 && r.status !== 403) {
         // Older history refused (too far back for this bank, say): read the usual window so today's lines still come in.
         console.error(`Lunch Flow history from ${backfill} refused for ${acc.uid}: ${r.status}`);
         acc.backfill_failed = backfill + ': ' + lfProblem(r); delete acc.backfill_from;
-        const usual = acc.read_to ? minusDays(acc.read_to, 3) : isCard ? (cardFrom || fromDefault) : fromDefault;
         r = await lf(`/accounts/${encodeURIComponent(acc.uid)}/transactions?from=${usual}&to=${today}`);
       }
       if (!r.ok) {
@@ -211,8 +218,9 @@ export async function pullLunchFlow(sb, connection, { userId, fromDefault, cardF
         }
         if (acc.reverse_amounts === true) rows = rows.map((t) => ({ ...t, amount: -t.amount }));
         out.transactions.push(...rows);
+        if (!acc.read_to) acc.read_start = usual;
         acc.read_to = today;
-        if (backfill && acc.backfill_from) { delete acc.backfill_from; acc.backfilled_from = backfill; acc.backfill_earliest = rows.reduce((m, t) => (!m || t.transaction_date < m ? t.transaction_date : m), null); }
+        if (backfill && acc.backfill_from) { delete acc.backfill_from; acc.backfilled_from = backfill; acc.read_start = backfill; acc.backfill_earliest = rows.reduce((m, t) => (!m || t.transaction_date < m ? t.transaction_date : m), null); }
       }
     }
 

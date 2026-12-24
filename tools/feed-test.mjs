@@ -249,7 +249,7 @@ LF.tx[101].push({ id: 't10', accountId: 101, amount: -40, currency: 'GBP', date:
 LF.tx[101].push({ id: 't11', accountId: 101, amount: -3.2, currency: 'GBP', date: '2026-11-29', description: 'COSTA COFFEE' });
 const before = db.ob_transactions.length;
 r = await call(pull);
-check('second pull adds the two new lines, including the repeat coffee', r.totalPulled === 2 && r.heldAlready === 0 && db.ob_transactions.some((t) => t.provider_transaction_id === 'lf:t11') && db.ob_transactions.length === before + 2, JSON.stringify({ pulled: r.totalPulled, n: db.ob_transactions.length - before }));
+check('second pull adds the two new lines, including the repeat coffee', r.totalPulled === 2 && r.heldAlready === 6 /* the last 14 days are re-read: the six statement lines again */ && db.ob_transactions.some((t) => t.provider_transaction_id === 'lf:t11') && db.ob_transactions.length === before + 2, JSON.stringify({ pulled: r.totalPulled, n: db.ob_transactions.length - before }));
 r = await call(pull);
 check('third pull adds nothing', r.totalPulled === 0 && db.ob_transactions.length === before + 2);
 
@@ -260,9 +260,9 @@ db.ob_transactions.push({ id: 900, user_id: 'one', provider_transaction_id: 'csv
 LF.tx[101].unshift({ id: 't13', accountId: 101, amount: -7, currency: 'GBP', date: '2026-12-01', description: 'JP-3D PRINT SHACK' });
 LF.tx[101].push({ id: 't12', accountId: 101, amount: -7, currency: 'GBP', date: '2026-11-29', description: 'GTRAILWAY' });
 r = await call(pull);
-check('same amount, different shop: the new payment is kept and the old one is not doubled', r.totalPulled === 1 && r.heldAlready === 1 && db.ob_transactions.some((t) => t.provider_transaction_id === 'lf:t13') && !db.ob_transactions.some((t) => t.provider_transaction_id === 'lf:t12') && db.ob_transactions.find((t) => t.id === 900).feed_twin_id === 'lf:t12', JSON.stringify({ pulled: r.totalPulled, held: r.heldAlready, twin: db.ob_transactions.find((t) => t.id === 900).feed_twin_id }));
+check('same amount, different shop: the new payment is kept and the old one is not doubled', r.totalPulled === 1 && r.heldAlready === 7 && db.ob_transactions.some((t) => t.provider_transaction_id === 'lf:t13') && !db.ob_transactions.some((t) => t.provider_transaction_id === 'lf:t12') && db.ob_transactions.find((t) => t.id === 900).feed_twin_id === 'lf:t12', JSON.stringify({ pulled: r.totalPulled, held: r.heldAlready, twin: db.ob_transactions.find((t) => t.id === 900).feed_twin_id }));
 r = await call(pull);
-check('and pulling again changes nothing', r.totalPulled === 0 && r.heldAlready === 1, JSON.stringify({ pulled: r.totalPulled, held: r.heldAlready }));
+check('and pulling again changes nothing', r.totalPulled === 0 && r.heldAlready === 7, JSON.stringify({ pulled: r.totalPulled, held: r.heldAlready }));
 
 // 5. one bank needs reconnecting: the rest still work
 LF.expired = [104];
@@ -337,7 +337,7 @@ check('a card given backfill_from is read once from that date, then the field is
 check('the older line comes in; nothing held comes in twice', !!cardLine('c3') && r.totalPulled === 1 && new Set(pids).size === pids.length, JSON.stringify({ pulled: r.totalPulled }));
 LF.calls = [];
 r = await call(pull);
-check('the next pull reads from where it left off again', LF.calls.some((c) => c.startsWith('/accounts/102/transactions?from=2026-11-28')) && r.totalPulled === 0, JSON.stringify(LF.calls.filter((c) => c.includes('/102/'))));
+check('the next pull re-reads the last 14 days again', LF.calls.some((c) => c.startsWith('/accounts/102/transactions?from=2026-11-17')) && r.totalPulled === 0, JSON.stringify(LF.calls.filter((c) => c.includes('/102/'))));
 // a card whose amounts arrive the other way round: its payment shows as a debit and its purchases as credits
 db = fresh();
 await call(status, { body: { action: 'lf-save', accounts: roles } });
@@ -403,6 +403,16 @@ r = await call(pull);
 const acc101 = db.ob_connections[0].accounts.find((a) => a.uid === '101');
 check('history refused: noted once, not asked again, and today\'s lines still come in', !acc101.backfill_from && /^2025-11-25: /.test(acc101.backfill_failed || '') && db.ob_transactions.some((t) => t.provider_transaction_id === 'lf:tnew'), JSON.stringify({ failed: acc101.backfill_failed, from: acc101.backfill_from }));
 LF.refuseFrom = null;
+
+// 13. a line the bank releases ten days late is still picked up, once
+db = fresh();
+await call(status, { body: { action: 'lf-save', accounts: roles } });
+await call(pull);
+const heldNow = db.ob_transactions.length;
+db.ob_connections[0].accounts.find((a) => a.uid === '101').read_to = '2026-12-08';
+LF.tx[101].push({ id: 'tlate', accountId: 101, amount: -41.37, currency: 'GBP', date: '2026-11-28', description: 'PAYPAL PAYMENT' });
+await call(pull); await call(pull);
+check('a line released ten days late comes in, and only once', db.ob_transactions.filter((t) => t.provider_transaction_id === 'lf:tlate').length === 1 && db.ob_transactions.length === heldNow + 1, String(db.ob_transactions.length - heldNow));
 
 console.log(fails ? '\n' + fails + ' FAILED' : '\nall passed');
 process.exit(fails ? 1 : 0);
