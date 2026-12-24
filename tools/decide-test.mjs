@@ -325,21 +325,24 @@ const seed = {
   check(inp.scorecard.find((r) => r.month === 'December 2026').usual_month === false, "December's scorecard row still shows what happened, marked not usual");
 }
 
-// 9. Older history: filed for the averages, never left waiting for review.
+// 9. Older history: clear matches and small lines file themselves, larger unclear lines wait for review.
 {
   const items = [{ id: 1, name: 'Jarryd', category_id: 1, is_active: true }, { id: 20, name: 'Food', category_id: 3, is_active: true }];
   const months = [{ id: 1, month_label: 'October 2026', month_date: '2026-10-01', start_date: '2026-09-25', history_only: true }, { id: 2, month_label: 'November 2026', month_date: '2026-11-01', start_date: '2026-10-23' }];
-  const tx = (id, d, desc) => ({ id, user_id: U, transaction_date: d, description: desc, amount: -10 });
+  const tx = (id, d, desc, amount = -8) => ({ id, user_id: U, transaction_date: d, description: desc, amount });
   const t = makeDb({ budget_categories: [{ id: 1, name: 'Income' }, { id: 3, name: 'Variable' }], budget_items: items, budget_months: months, budget_goals: [], budget_debts: [], ob_descriptor_rules: [],
-    ob_transactions: [tx(1, '2026-10-01', 'CAFE NERO'), tx(2, '2026-10-02', 'MYSTERY LTD'), tx(3, '2026-11-01', 'CAFE NERO TWO')], ob_transaction_mappings: [], month_actuals: [] });
+    ob_transactions: [tx(1, '2026-10-01', 'CAFE NERO'), tx(2, '2026-10-02', 'MYSTERY LTD'), tx(3, '2026-11-01', 'CAFE NERO TWO'), tx(5, '2026-10-04', 'UNCLEAR SHOP', -40), tx(6, '2026-10-05', 'NO IDEA', -40), tx(7, '2026-10-06', 'BIG GROCER', -40), tx(8, '2026-10-07', 'SALARY', 2000)], ob_transaction_mappings: [], month_actuals: [] });
   const realFetch = globalThis.fetch; process.env.ANTHROPIC_API_KEY = 'test';
-  globalThis.fetch = async () => ({ ok: true, json: async () => ({ content: [{ type: 'text', text: JSON.stringify([{ index: 0, itemId: 20, confidence: 0.6 }, { index: 1, itemId: null, confidence: 0.1 }, { index: 2, itemId: 20, confidence: 0.6 }]) }] }) });
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({ content: [{ type: 'text', text: JSON.stringify([{ index: 0, itemId: 20, confidence: 0.6 }, { index: 1, itemId: null, confidence: 0.1 }, { index: 2, itemId: 20, confidence: 0.6 }, { index: 3, itemId: 20, confidence: 0.6 }, { index: 4, itemId: null, confidence: 0 }, { index: 5, itemId: 20, confidence: 0.95 }, { index: 6, itemId: 1, confidence: 0.99 }]) }] }) });
   await categoriseTransactions(t.sb, { transactions: t.db.ob_transactions, items, months, userId: U });
   const m = (id) => t.db.ob_transaction_mappings.find((x) => x.transaction_id === id);
-  check(m(1).confirmed === true && m(1).source === 'history' && Number(t.db.month_actuals.find((x) => x.month_id === 1 && x.item_id === 20)?.actual_amount) === 10, 'a fair match in an older month counts on its line');
-  check(m(2).ignored === true && m(2).confirmed === false && m(2).source === 'history-skip', 'no match in an older month is set aside, not left waiting');
+  check(m(1).confirmed === true && m(1).source === 'history' && Number(t.db.month_actuals.find((x) => x.month_id === 1 && x.item_id === 20)?.actual_amount) === 48, 'in an older month a small fair match and a larger clear one count');
+  check(m(2).ignored === true && m(2).confirmed === false && m(2).source === 'history-skip', 'a small line with no match in an older month is set aside');
+  const waits = (id) => m(id).confirmed === false && m(id).ignored === false;
+  check(waits(5) && waits(6), 'a larger unclear line in an older month waits for review');
+  check(m(7).confirmed === true && waits(8), 'a larger clear match confirms itself; pay never does');
   check(m(3).confirmed === false && m(3).ignored === false, 'the same fair match in a month in use still waits for review');
-  check(!t.db.ob_descriptor_rules.length, 'fair history matches teach no rule');
+  check(t.db.ob_descriptor_rules.map((x) => x.pattern).join() === 'BIG GROCER', 'only the clear match teaches a rule', t.db.ob_descriptor_rules.map((x) => x.pattern).join());
   t.db.ob_transactions.push(tx(4, '2026-10-03', 'LATER LINE'));
   globalThis.fetch = async () => { throw new Error('down'); };
   await categoriseTransactions(t.sb, { transactions: [t.db.ob_transactions[3]], items, months, userId: U });

@@ -445,5 +445,19 @@ LF.tx[101].push({ id: 'tthu', accountId: 101, amount: -5.5, currency: 'GBP', dat
 r = await call(pull);
 check('a statement line four days later is the same payment; five days later is not', !db.ob_transactions.some((t) => t.provider_transaction_id === 'lf:tthu') && db.ob_transactions.find((t) => t.id === 950).feed_twin_id === 'lf:tthu' && db.ob_transactions.some((t) => t.provider_transaction_id === 'lf:tfar'));
 
+// 15. older months are matched one at a time, only when asked; a pull leaves them alone
+const imp = (await import(pathToFileURL(path.join(dst, 'ob-import.js')).href)).default;
+db = fresh();
+db.budget_months.unshift({ id: 11, month_label: 'September 2026', month_date: '2026-09-01', start_date: '2026-08-25', history_only: true }, { id: 12, month_label: 'October 2026', month_date: '2026-10-01', start_date: '2026-09-25', history_only: true });
+[['2026-09-02', 11], ['2026-09-03', 11], ['2026-10-01', 12], ['2026-11-20', 1]].forEach(([d], i) => db.ob_transactions.push({ id: 700 + i, user_id: 'one', provider_transaction_id: 'lf:h' + i, account_id: '101', transaction_date: d, description: 'OLD SHOP ' + i, amount: -30 }));
+r = await call(imp, { body: { continueMatching: true } });
+check('Finish matching takes only the months in use', r.toCategorise === 1, JSON.stringify(r));
+r = await call(imp, { body: { continueMatching: true, historyMonth: 11 } });
+check('an older month is matched on its own', r.toCategorise === 2, JSON.stringify(r));
+await call(status, { body: { action: 'lf-save', accounts: roles } });
+globalThis.__categorised = 0;
+await call(pull);
+check('a pull does not match older months', globalThis.__categorised === 4, String(globalThis.__categorised));
+
 console.log(fails ? '\n' + fails + ' FAILED' : '\nall passed');
 process.exit(fails ? 1 : 0);

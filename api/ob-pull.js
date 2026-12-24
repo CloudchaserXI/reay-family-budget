@@ -1,4 +1,4 @@
-import { eb, createSupabase, verifyUser, monthIdFor, ensureMonthsThrough, dropAlreadyHeld, allRows, chunks } from './_enablebanking.js';
+import { eb, createSupabase, verifyUser, monthIdFor, ensureMonthsThrough, dropAlreadyHeld, splitOlder, allRows, chunks } from './_enablebanking.js';
 import { pullLunchFlow, fileCardPayments } from './_lunchflow.js';
 import { categoriseTransactions } from './_categorise.js';
 import { fileGoalPayments } from './_decide.js';
@@ -120,7 +120,8 @@ export default async function handler(req, res) {
       const mappedRows = await allRows(() => sb.from('ob_transaction_mappings').select('transaction_id').eq('user_id', userId).order('id'));
       const mappedIds = new Set((mappedRows || []).map((r) => r.transaction_id));
       const userTxs = await allRows(() => sb.from('ob_transactions').select('id, description, amount, currency, transaction_date, account_id').eq('user_id', userId).order('transaction_date', { ascending: true }).order('id'));
-      const waiting = (userTxs || []).filter((t) => !mappedIds.has(t.id));
+      // Older months are matched from the page, one at a time.
+      const { live: waiting } = await splitOlder(sb, (userTxs || []).filter((t) => !mappedIds.has(t.id)), monthsNow);
       const unmapped = await fileCardPayments(sb, { userId, transactions: waiting, months: monthsNow, cardUids });
       report.cardPaymentsSkipped += waiting.length - unmapped.length;
       if (!unmapped.length) continue;

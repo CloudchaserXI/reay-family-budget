@@ -34,7 +34,8 @@ export async function tripFiling(sb, items) {
 // month_actuals once. Used by ob-import (CSV) and ob-pull (API).
 
 export const AUTO_CONFIRM = 0.9;
-export const HISTORY_CONFIDENCE = 0.5; // older history: a fair match is good enough for an average
+export const HISTORY_CONFIDENCE = 0.5; // older history: a fair match will do for a small line
+export const HISTORY_SMALL = 10; // pounds: below this a line in an older month is never worth a review
 const BATCH = 20;
 
 // Bank descriptions vary by reference numbers and store codes
@@ -97,8 +98,8 @@ export async function categoriseTransactions(sb, { transactions, items, months, 
   const { data: ruleRows } = await sb.from('ob_descriptor_rules').select('id, pattern, action, item_id, review_credits');
   const rules = new Map((ruleRows || []).map((r) => [r.pattern, r]));
   const trip = await tripFiling(sb, items);
-  // Older bank history (budget_months.history_only) is filed for the averages, never reviewed line by line: Claude's best
-  // match counts when it is at least fairly sure, anything else is set aside (ignored, its guess kept), nothing waits.
+  // Older bank history (budget_months.history_only) is there for the averages. Clear matches count by themselves as in any
+  // month. Lines under HISTORY_SMALL never wait: a fair match counts, anything else is set aside. The rest is reviewed.
   const { data: histRows } = await sb.from('budget_months').select('id').eq('history_only', true);
   const historyIds = new Set((histRows || []).map((m) => m.id));
   const isHistory = (tx) => historyIds.has(monthIdFor(months, tx.transaction_date));
@@ -134,7 +135,7 @@ export async function categoriseTransactions(sb, { transactions, items, months, 
   for (const tx of transactions) {
     const rule = rules.get(ruleKey(tx.description, tx.amount));
     // Money in from a payee marked review_credits (e.g. Charlie: savings back or a Vinted sale) is suggested, never confirmed.
-    if (rule && rule.review_credits && parseFloat(tx.amount) > 0 && rule.action !== 'ignore' && !(isHistory(tx) && validItemIds.has(rule.item_id))) {
+    if (rule && rule.review_credits && parseFloat(tx.amount) > 0 && rule.action !== 'ignore') {
       await saveMapping(tx, { itemId: validItemIds.has(rule.item_id) ? rule.item_id : null, confidence: 0.5, source: 'rule-review', confirmed: false, ignored: false });
       continue;
     }
@@ -192,11 +193,13 @@ export async function categoriseTransactions(sb, { transactions, items, months, 
       const autoConfirmed = Boolean(itemId) && confidence >= AUTO_CONFIRM && !incomeItemIds.has(itemId);
       if (isHistory(tx)) {
         if (source === 'pending') continue; // Claude unavailable: left unmapped, tried again next time
-        const counts = Boolean(itemId) && confidence >= HISTORY_CONFIDENCE;
-        const ok = await saveMapping(tx, { itemId, confidence, source: counts ? 'history' : 'history-skip', confirmed: counts, ignored: !counts });
+        const small = Math.abs(parseFloat(tx.amount) || 0) < HISTORY_SMALL;
+        const counts = autoConfirmed || (small && Boolean(itemId) && confidence >= HISTORY_CONFIDENCE && !incomeItemIds.has(itemId));
+        const aside = small && !counts;
+        const ok = await saveMapping(tx, { itemId, confidence, source: aside ? 'history-skip' : 'history', confirmed: counts, ignored: aside });
         if (ok && counts) out.autoConfirmed++;
-        if (ok && !counts) out.ignored++;
-        if (ok && counts && confidence >= AUTO_CONFIRM && !incomeItemIds.has(itemId) && (!trip || itemId !== trip.holidayId)) await learnRule(sb, { description: tx.description, amount: tx.amount, itemId, action: 'map', source: 'ai' });
+        if (ok && aside) out.ignored++;
+        if (ok && autoConfirmed && (!trip || itemId !== trip.holidayId)) await learnRule(sb, { description: tx.description, amount: tx.amount, itemId, action: 'map', source: 'ai' });
         continue;
       }
       const ok = await saveMapping(tx, { itemId, confidence, source, confirmed: autoConfirmed, ignored: false });

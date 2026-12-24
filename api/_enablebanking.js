@@ -252,6 +252,21 @@ export async function earlyPayMonth(sb, { transactionId, itemId, amount, date })
 // the previous month. `months` must be sorted ascending by month_date. Returns
 // null for a date before the first month (callers skip those rows); an
 // unreadable date goes to the latest month.
+// Bank lines in the months in use, and those of older months kept for the averages (budget_months.history_only) by
+// month id. Older months are matched one at a time, when the household asks, so each month's review teaches the next.
+export async function splitOlder(sb, transactions, months) {
+  const { data: rows } = await sb.from('budget_months').select('id').eq('history_only', true);
+  const older = new Set((rows || []).map((m) => m.id));
+  const live = [];
+  const history = new Map();
+  for (const t of transactions || []) {
+    const id = monthIdFor(months, t.transaction_date);
+    if (!older.has(id)) live.push(t);
+    else history.set(id, (history.get(id) || []).concat(t));
+  }
+  return { live, history };
+}
+
 export function monthIdFor(months, dateStr) {
   if (!months?.length) return null;
   const t = dateStr ? new Date(dateStr + 'T00:00:00Z').getTime() : NaN;

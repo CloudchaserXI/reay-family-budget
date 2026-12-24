@@ -258,7 +258,7 @@ export async function gatherPlanInput(sb, monthId) {
   const historyMonths = months.slice(Math.max(0, idx - 6), idx).filter((m) => !unfilled.has(m.id)); // closed months, oldest first
   // Habits and averages are judged on usual months only: up to six of them from the last twelve, so one Christmas or one
   // holiday does not set what a normal month should cost.
-  const usualOf = (m) => (unfilled.has(m.id) ? { usual: false, why: 'no bank history filed yet' } : monthUsual(months, m, goals));
+  const usualOf = (m) => (unfilled.has(m.id) ? { usual: false, why: 'its bank history is not filed and reviewed yet' } : monthUsual(months, m, goals));
   const usualMonths = months.slice(Math.max(0, idx - 12), idx).filter((m) => usualOf(m).usual).slice(-6);
   const lookback = [...new Set([...historyMonths, ...usualMonths])];
   const [{ data: histActuals }, { data: histOverrides }] = await Promise.all([
@@ -790,9 +790,13 @@ function costOf(usage) {
 export async function emptyHistoryMonths(sb, months) {
   const ids = (months || []).filter((m) => m.history_only).map((m) => m.id);
   if (!ids.length) return new Set();
-  const rows = await allRows(() => sb.from('month_actuals').select('id, month_id').in('month_id', ids).order('id'));
+  const [rows, waiting] = await Promise.all([
+    allRows(() => sb.from('month_actuals').select('id, month_id').in('month_id', ids).order('id')),
+    allRows(() => sb.from('ob_transaction_mappings').select('id, month_id').in('month_id', ids).eq('confirmed', false).eq('ignored', false).order('id')),
+  ]);
   const filled = new Set(rows.map((r) => r.month_id));
-  return new Set(ids.filter((id) => !filled.has(id)));
+  const open = new Set(waiting.map((r) => r.month_id)); // still being reviewed: it would average too low
+  return new Set(ids.filter((id) => !filled.has(id) || open.has(id)));
 }
 
 export async function budgetReviewInput(sb, monthId) {
@@ -810,7 +814,7 @@ export async function budgetReviewInput(sb, monthId) {
   const act = (mId, itemId) => money(actuals.find((a) => a.month_id === mId && a.item_id === itemId)?.actual_amount);
   const kindOf = (it) => { const n = ((cats || []).find((c) => c.id === it.category_id)?.name || '').toLowerCase(); return n === 'income' ? 'income' : n.startsWith('fixed') ? 'fixed' : (n.includes('saving') || n.includes('debt')) ? 'commit' : 'variable'; };
   const unfilled = await emptyHistoryMonths(sb, closed);
-  const usual = new Map(closed.map((m) => [m.id, unfilled.has(m.id) ? { usual: false, why: 'no bank history filed yet' } : monthUsual(months, m, goals)]));
+  const usual = new Map(closed.map((m) => [m.id, unfilled.has(m.id) ? { usual: false, why: 'its bank history is not filed and reviewed yet' } : monthUsual(months, m, goals)]));
   const lines = (items || []).filter((it) => !it.is_holiday && kindOf(it) !== 'commit').map((it) => {
     const ms = closed.filter((m) => !unfilled.has(m.id)).map((m) => { const u = usual.get(m.id); return { month: m.month_label, actual: act(m.id, it.id), ...(u.usual ? {} : { not_usual: u.why }) }; });
     const us = closed.filter((m) => usual.get(m.id).usual).slice(-6).map((m) => act(m.id, it.id));
@@ -820,7 +824,7 @@ export async function budgetReviewInput(sb, monthId) {
   return {
     month: input.plan_month.label, today: input.today, days: { elapsed: input.plan_month.days_elapsed, total: input.plan_month.days_total },
     household_notes: input.household_notes,
-    older_history: hist.length ? { months: hist, note: 'filed automatically from the bank, never reviewed line by line: a fair guess per line, some lines set aside' } : null,
+    older_history: hist.length ? { months: hist, note: 'filed from the bank: clear matches by themselves, larger unclear lines reviewed by the household, some small lines set aside' } : null,
     usual_months: { counted: closed.filter((m) => usual.get(m.id).usual).slice(-6).map((m) => m.month_label), left_out: closed.filter((m) => !usual.get(m.id).usual && !unfilled.has(m.id)).map((m) => ({ month: m.month_label, because: usual.get(m.id).why })) },
     allowance_rule: { base: 'the day-to-day figures added up', scale: input.spending_allowance_guide?.scale, this_month: { income_expected: input.spending_allowance_guide?.income_expected, fixed_expected: input.spending_allowance_guide?.fixed_expected, commitments: input.spending_allowance_guide?.commitments_this_month?.total, free: input.spending_allowance_guide?.free_after_one_offs_and_commitments, base: input.spending_allowance_guide?.base, allowance: input.spending_allowance_guide?.allowance_for_month } },
     goals: input.goals, debts: (input.debts || []).map((d) => ({ name: d.name, balance: d.balance, apr: d.apr, min_payment: d.min_payment })),

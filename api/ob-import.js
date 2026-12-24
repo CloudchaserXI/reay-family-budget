@@ -1,4 +1,4 @@
-import { createSupabase, verifyUser, monthIdFor, ensureMonthsThrough, dropAlreadyHeld, allRows } from './_enablebanking.js';
+import { createSupabase, verifyUser, monthIdFor, ensureMonthsThrough, dropAlreadyHeld, allRows, splitOlder } from './_enablebanking.js';
 import { parseStatementCsv } from './_statement.js';
 import { categoriseTransactions } from './_categorise.js';
 import { fileCardPayments, cardUidsFor } from './_lunchflow.js';
@@ -9,7 +9,8 @@ import { fileGoalPayments } from './_decide.js';
 // month → insert new transactions (known ones are skipped, so overlapping
 // exports are safe) → categorise anything from this file that has no mapping yet.
 // POST { csv, filename?, ignoreBefore? (YYYY-MM-DD) }  Authorization: Bearer <supabase token>
-// POST { continueMatching: true } matches whatever still has no mapping (no file needed).
+// POST { continueMatching: true } matches whatever still has no mapping in the months in use (no file needed); with
+// historyMonth it matches that one older month instead.
 // Each request categorises at most MAX_BATCHES × 20 rows and reports `remaining`;
 // the page keeps calling until it is 0, so a long statement cannot hit the
 // function time limit or be lost when the tab is left.
@@ -23,8 +24,8 @@ export default async function handler(req, res) {
     const userId = await verifyUser(sb, req);
     if (!userId) return res.status(401).json({ error: 'Missing or invalid authorization token' });
 
-    const { csv, filename, ignoreBefore, continueMatching } = req.body || {};
-    if (continueMatching) return res.json(await matchRemaining(sb, userId));
+    const { csv, filename, ignoreBefore, continueMatching, historyMonth } = req.body || {};
+    if (continueMatching) return res.json(await matchRemaining(sb, userId, historyMonth ? Number(historyMonth) : null));
     if (!csv || typeof csv !== 'string') return res.status(400).json({ error: 'csv text required' });
     if (csv.length > 3_000_000) return res.status(413).json({ error: 'File too large (3 MB limit)' });
     const cutoff = /^\d{4}-\d{2}-\d{2}$/.test(ignoreBefore || '') ? ignoreBefore : null;
@@ -102,13 +103,10 @@ export default async function handler(req, res) {
       if (error) throw error;
       fileTxs.push(...(data || []));
     }
-    const { data: mappedRows } = await sb
-      .from('ob_transaction_mappings')
-      .select('transaction_id')
-      .eq('user_id', userId);
+    const mappedRows = await allRows(() => sb.from('ob_transaction_mappings').select('transaction_id').eq('user_id', userId).order('id'));
     const mappedIds = new Set((mappedRows || []).map((m) => m.transaction_id));
-    const unmapped = fileTxs
-      .filter((t) => !mappedIds.has(t.id))
+    const { live } = await splitOlder(sb, fileTxs.filter((t) => !mappedIds.has(t.id)), months);
+    const unmapped = live
       .sort((a, b) => (a.transaction_date < b.transaction_date ? -1 : 1));
     summary.toCategorise = unmapped.length;
 
@@ -134,7 +132,7 @@ export default async function handler(req, res) {
 
 // Categorises every transaction of the user that still has no mapping, a
 // capped slice at a time. Used after an import that reported `remaining`.
-async function matchRemaining(sb, userId) {
+async function matchRemaining(sb, userId, historyMonth = null) {
   const { data: months } = await sb
     .from('budget_months')
     .select('id, month_label, month_date, start_date')
@@ -143,7 +141,8 @@ async function matchRemaining(sb, userId) {
   const mappedIds = new Set((mappedRows || []).map((m) => m.transaction_id));
   const txs = await allRows(() => sb.from('ob_transactions').select('id, description, amount, currency, transaction_date, account_id').eq('user_id', userId).order('transaction_date', { ascending: true }).order('id'));
   // Money a card received is skipped, exactly as the daily pull does it.
-  const waiting = (txs || []).filter((t) => !mappedIds.has(t.id) && monthIdFor(months || [], t.transaction_date));
+  const { live, history } = await splitOlder(sb, (txs || []).filter((t) => !mappedIds.has(t.id) && monthIdFor(months || [], t.transaction_date)), months || []);
+  const waiting = historyMonth ? history.get(historyMonth) || [] : live;
   const unmapped = await fileCardPayments(sb, { userId, transactions: waiting, months: months || [], cardUids: await cardUidsFor(sb, userId) });
   const summary = { continued: true, toCategorise: unmapped.length, mapped: 0, autoConfirmed: 0, byRule: 0, ignored: 0, pending: 0, remaining: 0, warnings: [], goalPaymentsFiled: 0 };
   if (!unmapped.length) { summary.goalPaymentsFiled = await fileGoalPayments(sb, userId); return summary; }
