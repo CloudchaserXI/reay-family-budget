@@ -1015,18 +1015,20 @@ function Goals({d}){
   const overall=totalTarget>0?(totalSaved/totalTarget)*100:0;
 
   const openNew=()=>{setForm({emoji:'🎯',name:'',target:'',current:'0',date:'',priority:2,type:'save',payBy:'cash'});setShowNew(true);setEditingId(null);};
-  const openEdit=g=>{setForm({emoji:g.emoji||'🎯',name:g.name,target:g.target_amount,current:g.current_amount,date:g.target_date||'',priority:g.priority||2,type:g.goal_type||'save',payBy:g.pay_by||'cash'});setEditingId(g.id);setShowNew(false);};
+  const openEdit=g=>{setForm({emoji:g.emoji||'🎯',name:g.name,target:g.target_amount,current:g.current_amount,date:g.target_date||'',priority:g.priority||2,type:g.goal_type||'save',payBy:g.pay_by||'cash',tripFrom:g.trip_from||'',tripTo:g.trip_to||'',tripExtra:g.trip_extra??''});setEditingId(g.id);setShowNew(false);};
   const cancel=()=>{setShowNew(false);setEditingId(null);setForm({});};
 
+  // A holiday: the days away, so spending while away is filed on the Holiday Spending line, and any extra expected.
+  const tripFields=()=>{const on=form.type==='spend'&&form.tripFrom&&form.tripTo&&form.tripTo>=form.tripFrom;return{trip_from:on?form.tripFrom:null,trip_to:on?form.tripTo:null,trip_extra:on&&form.tripExtra!==''&&form.tripExtra!=null?parseFloat(form.tripExtra)||0:null};};
   const saveNew=async()=>{
     if(!form.name?.trim())return;
     setSaving(true);
-    await sb.from('budget_goals').insert({name:form.name.trim(),target_amount:parseFloat(form.target)||0,current_amount:parseFloat(form.current)||0,emoji:form.emoji||'🎯',target_date:form.date||null,priority:(form.type==='spend'?1:(form.priority||2)),goal_type:form.type||'save',pay_by:(form.type==='spend'?(form.payBy||'cash'):null),sort_order:goals.length+1});
+    await sb.from('budget_goals').insert({name:form.name.trim(),target_amount:parseFloat(form.target)||0,current_amount:parseFloat(form.current)||0,emoji:form.emoji||'🎯',target_date:form.date||null,priority:(form.type==='spend'?1:(form.priority||2)),goal_type:form.type||'save',pay_by:(form.type==='spend'?(form.payBy||'cash'):null),...tripFields(),sort_order:goals.length+1});
     await refresh();setSaving(false);cancel();
   };
   const saveEdit=async()=>{
     setSaving(true);
-    await sb.from('budget_goals').update({name:form.name?.trim()||'Goal',target_amount:parseFloat(form.target)||0,current_amount:parseFloat(form.current)||0,emoji:form.emoji||'🎯',target_date:form.date||null,priority:(form.type==='spend'?1:(form.priority||2)),goal_type:form.type||'save',pay_by:(form.type==='spend'?(form.payBy||'cash'):null)}).eq('id',editingId);
+    await sb.from('budget_goals').update({name:form.name?.trim()||'Goal',target_amount:parseFloat(form.target)||0,current_amount:parseFloat(form.current)||0,emoji:form.emoji||'🎯',target_date:form.date||null,priority:(form.type==='spend'?1:(form.priority||2)),goal_type:form.type||'save',pay_by:(form.type==='spend'?(form.payBy||'cash'):null),...tripFields()}).eq('id',editingId);
     await refresh();setSaving(false);cancel();
   };
   const deleteGoal=async id=>{
@@ -1114,6 +1116,13 @@ function Goals({d}){
         React.createElement('label',{className:'block text-xs text-slate-400 mb-1'},'How does it have to be paid?'),
         React.createElement('div',{className:'grid grid-cols-2 gap-1.5'},
           ...[['cash','Bank transfer or cash','The money has to be in the current account. The plan covers it before spending money.'],['card','Can go on a card','Paid from the account when the cash is there. In a short month the plan may put it on a card.']].map(([v,l,dsc])=>React.createElement('button',{key:v,type:'button',onClick:()=>setForm({...form,payBy:v}),className:`text-left px-3 py-2 rounded-xl border transition-colors ${(form.payBy||'cash')===v?'bg-navy-50 border-navy-300 ring-1 ring-inset ring-navy-200':'bg-white border-slate-200 hover:border-slate-300'}`},React.createElement('p',{className:'text-sm font-semibold text-slate-700'},l),React.createElement('p',{className:'text-[11px] text-slate-400 leading-snug'},dsc))))
+      ),
+      (form.type||'save')==='spend'&&React.createElement('div',{className:'sm:col-span-2 grid grid-cols-2 sm:grid-cols-3 gap-2 items-end'},
+        React.createElement('p',{className:'col-span-2 sm:col-span-3 text-xs text-slate-400'},'If this is a holiday: the days you are away. Spending in those days goes on Holiday Spending instead of Food, Outings and the rest, so a holiday month does not skew the usual lines. Regular payments (the gym, the cleaner) carry on as normal.'),
+        React.createElement('div',null,React.createElement('label',{className:'block text-xs text-slate-400 mb-1'},'Away from'),React.createElement('input',{type:'date',className:'border border-slate-200 rounded-xl px-3 py-2.5 text-sm text-slate-600 w-full',value:form.tripFrom||'',onChange:e=>setForm({...form,tripFrom:e.target.value})})),
+        React.createElement('div',null,React.createElement('label',{className:'block text-xs text-slate-400 mb-1'},'Back on'),React.createElement('input',{type:'date',className:'border border-slate-200 rounded-xl px-3 py-2.5 text-sm text-slate-600 w-full',value:form.tripTo||'',onChange:e=>setForm({...form,tripTo:e.target.value})})),
+        React.createElement('div',{className:'col-span-2 sm:col-span-1'},React.createElement('label',{className:'block text-xs text-slate-400 mb-1',title:'Leave empty if the time away should cost about the same as a month at home'},'Extra to spend while away £ (optional)'),React.createElement('input',{type:'number',placeholder:'beyond a usual month',className:'border border-slate-200 rounded-xl px-3 py-2.5 text-sm w-full',value:form.tripExtra??'',onChange:e=>setForm({...form,tripExtra:e.target.value})})),
+        form.tripFrom&&form.tripTo&&form.tripTo<form.tripFrom&&React.createElement('p',{className:'col-span-2 sm:col-span-3 text-xs text-red-600'},'The return date is before the day you leave.')
       ),
       React.createElement('div',{className:'sm:col-span-2'},
         (form.type||'save')==='spend'&&React.createElement('p',{className:'text-xs text-slate-400'},'Paying-off goals are scheduled by their date and come before any saving-up goal, so they take no grade.'),
@@ -1204,6 +1213,7 @@ function Goals({d}){
                 goal.target_date&&React.createElement('p',{className:'text-xs text-slate-400'},`By ${new Date(goal.target_date).toLocaleDateString('en-GB',{month:'short',year:'numeric'})}`),
                 React.createElement(Badge,{color:'slate'},isSpend(goal)?'paying off':'saving up'),
                 isSpend(goal)&&React.createElement(Badge,{color:'slate'},goal.pay_by==='card'?'can go on a card':'cash only'),
+                goal.trip_from&&goal.trip_to&&React.createElement(Badge,{color:'navy'},'away '+shortDate(goal.trip_from)+' to '+shortDate(goal.trip_to)+(goal.trip_extra!=null?' · '+gbp(goal.trip_extra)+' extra':'')),
                 /emergency/i.test(goal.name)&&ess>0&&React.createElement(Badge,{color:'navy'},(parseFloat(goal.current_amount)/ess).toFixed(1)+' months of essentials · target '+coverTier(parseFloat(goal.current_amount)/ess)+' months'),
                 rem>0&&React.createElement(Badge,{color:'navy'},`${gbp(rem)} ${isSpend(goal)?'to pay':'to save'}`)
               )

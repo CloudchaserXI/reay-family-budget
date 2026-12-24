@@ -113,7 +113,7 @@ export default async function handler(req, res) {
     summary.toCategorise = unmapped.length;
 
     if (unmapped.length) {
-      const { data: items } = await sb.from('budget_items').select('id, name, category_id').eq('is_active', true);
+      const { data: items } = await sb.from('budget_items').select('id, name, category_id, is_holiday').eq('is_active', true);
       const result = await categoriseTransactions(sb, { transactions: unmapped, items: items || [], months, userId }, { maxBatches: MAX_BATCHES });
       summary.mapped = result.mapped;
       summary.autoConfirmed = result.autoConfirmed;
@@ -151,7 +151,7 @@ async function matchRemaining(sb, userId) {
   const unmapped = await fileCardPayments(sb, { userId, transactions: waiting, months: months || [], cardUids: await cardUidsFor(sb, userId) });
   const summary = { continued: true, toCategorise: unmapped.length, mapped: 0, autoConfirmed: 0, byRule: 0, ignored: 0, pending: 0, remaining: 0, warnings: [], goalPaymentsFiled: 0 };
   if (!unmapped.length) { summary.goalPaymentsFiled = await fileGoalPayments(sb, userId); return summary; }
-  const { data: items } = await sb.from('budget_items').select('id, name, category_id').eq('is_active', true);
+  const { data: items } = await sb.from('budget_items').select('id, name, category_id, is_holiday').eq('is_active', true);
   const result = await categoriseTransactions(sb, { transactions: unmapped, items: items || [], months: months || [], userId }, { maxBatches: MAX_BATCHES });
   Object.assign(summary, {
     mapped: result.mapped,

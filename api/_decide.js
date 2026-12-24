@@ -42,7 +42,7 @@ export async function decide(sb, mapping, body) {
   // Which of the lines involved are Income (their month budget follows actuals)?
   const lineIds = [mapping.item_id, next.item_id].filter(Boolean);
   const { data: lineRows } = lineIds.length
-    ? await sb.from('budget_items').select('id, budget_amount, budget_categories(name)').in('id', lineIds)
+    ? await sb.from('budget_items').select('id, budget_amount, is_holiday, budget_categories(name)').in('id', lineIds)
     : { data: [] };
   const isIncome = (id) => (lineRows || []).some((l) => l.id === id && l.budget_categories?.name === 'Income');
   const isFixed = (id) => (lineRows || []).some((l) => l.id === id && /^fixed/i.test(l.budget_categories?.name || ''));
@@ -120,7 +120,9 @@ export async function decide(sb, mapping, body) {
   // Paying for a one-off is a one-time decision: it teaches no rule and removes none. So is filing part of a split
   // line: the payee's other payments are not like this one.
   const isSplit = tx.split_total != null || tx.split_of != null;
-  if (body.learn !== false && tx.description && !keepRule && !isSplit && !next.oneoff_id && !mapping.oneoff_id) {
+  // Nor does a holiday purchase: the same shop at home belongs on its usual line.
+  const onHoliday = (lineRows || []).some((l) => l.is_holiday && (l.id === next.item_id || l.id === mapping.item_id));
+  if (body.learn !== false && tx.description && !keepRule && !isSplit && !onHoliday && !next.oneoff_id && !mapping.oneoff_id) {
     if (nowCounted) await learnRule(sb, { description: tx.description, itemId: next.item_id, action: 'map', source: 'confirm' });
     else if (next.ignored) await learnRule(sb, { description: tx.description, action: 'ignore', source: 'skip' });
     else if (wasCounted) await sb.from('ob_descriptor_rules').delete().eq('pattern', normaliseDescription(tx.description));

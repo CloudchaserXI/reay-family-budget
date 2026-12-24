@@ -1,3 +1,31 @@
+// Trips: a paying-off goal with trip dates. Day-to-day spending while away goes on the holiday line (budget_items
+// .is_holiday) instead of Food, Outings and the rest, so a holiday month does not distort the usual lines. Regular
+// payments carry on as normal: a payee filed on the same line in two or more of the months before the trip (the gym,
+// the cleaner, an instalment plan). Money in, Fixed lines and Savings & debt are never moved.
+export async function tripFiling(sb, items) {
+  const { data: trips } = await sb.from('budget_goals').select('id, name, trip_from, trip_to, is_active').not('trip_from', 'is', null);
+  const active = (trips || []).filter((t) => t.is_active !== false && t.trip_from && t.trip_to);
+  const holiday = (items || []).find((i) => i.is_holiday && i.is_active !== false);
+  if (!active.length || !holiday) return null;
+  const { data: cats } = await sb.from('budget_categories').select('id, name');
+  const kind = (it) => { const n = ((cats || []).find((c) => c.id === it.category_id)?.name || '').toLowerCase(); return n === 'income' ? 'income' : n.startsWith('fixed') ? 'fixed' : (n.includes('saving') || n.includes('debt')) ? 'commit' : 'variable'; };
+  const dayToDay = new Set((items || []).filter((it) => kind(it) === 'variable' && !it.is_holiday).map((it) => it.id));
+  const { data: past } = await sb.from('ob_transaction_mappings').select('item_id, month_id, ob_transactions(description, transaction_date)').eq('confirmed', true).eq('ignored', false).not('item_id', 'is', null);
+  const tripOf = (tx) => (parseFloat(tx.amount) < 0 ? active.find((t) => tx.transaction_date >= t.trip_from && tx.transaction_date <= t.trip_to) : null);
+  const regular = (trip, description, itemId) => {
+    const pattern = normaliseDescription(description);
+    const from = new Date(Date.parse(trip.trip_from + 'T00:00:00Z') - 100 * 864e5).toISOString().slice(0, 10);
+    const ms = new Set((past || []).filter((p) => p.item_id === itemId && p.ob_transactions && p.ob_transactions.transaction_date < trip.trip_from && p.ob_transactions.transaction_date >= from && normaliseDescription(p.ob_transactions.description) === pattern).map((p) => p.month_id));
+    return ms.size >= 2;
+  };
+  return {
+    holidayId: holiday.id,
+    trips: active,
+    // The line a transaction should go on, given where it would otherwise go.
+    lineFor(tx, itemId) { const t = tripOf(tx); return t && dayToDay.has(itemId) && !regular(t, tx.description, itemId) ? holiday.id : itemId; },
+  };
+}
+
 // Shared transaction categoriser. Applies the household's learned rules first
 // (description -> budget line, or ignore), then asks Claude about whatever is
 // left, stores one mapping per transaction, and rolls confirmed matches into
@@ -54,6 +82,8 @@ export async function categoriseTransactions(sb, { transactions, items, months, 
 
   const { data: ruleRows } = await sb.from('ob_descriptor_rules').select('id, pattern, action, item_id, review_credits');
   const rules = new Map((ruleRows || []).map((r) => [r.pattern, r]));
+  const trip = await tripFiling(sb, items);
+  const placeFor = (tx, itemId) => (trip && itemId ? trip.lineFor(tx, itemId) : itemId);
 
   const saveMapping = async (tx, { itemId, confidence, source, confirmed, ignored }) => {
     let monthId = monthIdFor(months, tx.transaction_date);
@@ -91,7 +121,7 @@ export async function categoriseTransactions(sb, { transactions, items, months, 
     }
     if (rule && (rule.action === 'ignore' || validItemIds.has(rule.item_id))) {
       const ignored = rule.action === 'ignore';
-      const ok = await saveMapping(tx, { itemId: ignored ? null : rule.item_id, confidence: 1, source: 'rule', confirmed: !ignored, ignored });
+      const ok = await saveMapping(tx, { itemId: ignored ? null : placeFor(tx, rule.item_id), confidence: 1, source: 'rule', confirmed: !ignored, ignored });
       if (ok) {
         hitRuleIds.push(rule.id);
         if (ignored) out.ignored++;
@@ -125,7 +155,7 @@ export async function categoriseTransactions(sb, { transactions, items, months, 
     let decisions;
     let source = 'ai';
     try {
-      decisions = await askClaude(batch, items, knownPayees, cardName);
+      decisions = await askClaude(batch, items, knownPayees, cardName, trip);
     } catch (err) {
       out.errors.push(`Categorisation unavailable for ${batch.length} transactions: ${err.message}`);
       decisions = batch.map((_, index) => ({ index, itemId: null, confidence: 0 }));
@@ -135,7 +165,7 @@ export async function categoriseTransactions(sb, { transactions, items, months, 
     for (let index = 0; index < batch.length; index++) {
       const tx = batch[index];
       const d = byIndex.get(index) || { itemId: null, confidence: 0 };
-      const itemId = validItemIds.has(d.itemId) ? d.itemId : null;
+      const itemId = placeFor(tx, validItemIds.has(d.itemId) ? d.itemId : null);
       const confidence = Math.max(0, Math.min(1, parseFloat(d.confidence) || 0));
       // Income is never auto-confirmed: a salary, a bonus and a transfer from a
       // family member look alike on a statement, and a wrong income figure
@@ -144,7 +174,8 @@ export async function categoriseTransactions(sb, { transactions, items, months, 
       const ok = await saveMapping(tx, { itemId, confidence, source, confirmed: autoConfirmed, ignored: false });
       if (ok && autoConfirmed) {
         out.autoConfirmed++;
-        await learnRule(sb, { description: tx.description, itemId, action: 'map', source: 'ai' });
+        // A purchase on holiday teaches no rule: the same shop at home belongs on its usual line.
+        if (!trip || itemId !== trip.holidayId) await learnRule(sb, { description: tx.description, itemId, action: 'map', source: 'ai' });
       }
     }
     processed += batch.length;
@@ -153,7 +184,7 @@ export async function categoriseTransactions(sb, { transactions, items, months, 
   return out;
 }
 
-async function askClaude(batch, items, knownPayees, cardName = new Map()) {
+async function askClaude(batch, items, knownPayees, cardName = new Map(), trip = null) {
   if (!process.env.ANTHROPIC_API_KEY) throw new Error('ANTHROPIC_API_KEY not configured');
 
   const itemList = items.map((item) => `- ${item.name} (ID: ${item.id})`).join('\n');
@@ -185,7 +216,7 @@ Rules:
 - Income: Charlie is paid around the 25th (credits labelled SALARIES on or near the 25th are hers → "Charlie"); Jarryd is paid on the last working day of the month → "Jarryd". Small credits from family members, refunds and marketplace sales are "Other Income" at low confidence.
 - Transfers between the family's own accounts (type TFR or FPO to or from REAY, C REAY, J REAY, JG REAY and the like) are not spending or income: itemId null, confidence 0.
 - Payments to credit cards (HALIFAX CREDIT CARD, HALIFAX CLARITY, AMERICAN EXPRESS and similar) are "Credit Card Payments".
-- Transfers to savings count against the Savings lines.`;
+- Transfers to savings count against the Savings lines.${trip ? trip.trips.map((t) => `\n- The family is away (${t.name}) from ${t.trip_from} to ${t.trip_to}. Spending in those days, often abroad or in another currency, is holiday spending: match it to the line for what was bought as usual (food, eating out, travel, outings), with high confidence when the kind of purchase is clear; the app moves it to the holiday line.`).join('') : ''}`;
 
   const response = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',

@@ -102,7 +102,7 @@ export default async function handler(req, res) {
       const unmapped = await fileCardPayments(sb, { userId, transactions: waiting, months: monthsNow, cardUids });
       report.cardPaymentsSkipped += waiting.length - unmapped.length;
       if (!unmapped.length) continue;
-      const { data: items } = await sb.from('budget_items').select('id, name, category_id').eq('is_active', true);
+      const { data: items } = await sb.from('budget_items').select('id, name, category_id, is_holiday').eq('is_active', true);
       if (!items?.length || !monthsNow?.length) continue;
       // Capped per request so a long first pull cannot run out of time; the page's "Finish matching" does the rest.
       const result = await categoriseTransactions(sb, { transactions: unmapped, items, months: monthsNow, userId }, { maxBatches: 6 });

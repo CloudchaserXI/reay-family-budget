@@ -4,7 +4,7 @@
 import { decide, splitLine, fileGoalPayments } from '../api/_decide.js';
 import { dropAlreadyHeld } from '../api/_enablebanking.js';
 import { categoriseTransactions } from '../api/_categorise.js';
-import { gatherPlanInput } from '../api/_plan.js';
+import { gatherPlanInput, spendingAllowance } from '../api/_plan.js';
 
 let pass = 0, fail = 0;
 const check = (ok, what) => { if (ok) { pass++; console.log('PASS ' + what); } else { fail++; console.log('FAIL ' + what); } };
@@ -242,6 +242,56 @@ const seed = {
   check(pos.carried_in_from_last_month === -200, 'December used £200 of January\'s pay');
   check(pos.income_still_expected.length === 0 && i.goals[0].budget_months_that_can_fund_it[0].pay_runs_before_due.every((r) => r.already_in), 'both pays are shown as already in, not due on 31 Dec');
   check(guide.if_this_month_costs_the_same_as_last.day_to_day_total === 5000 && guide.if_this_month_costs_the_same_as_last.beyond_the_allowance === 5000 - guide.allowance_for_month, 'what a repeat of December would cost past the allowance');
+}
+
+// 7. A trip: spending while away goes on Holiday Spending, regular payments stay, and the plan counts the extra.
+{
+  const cats = [{ id: 1, name: 'Income' }, { id: 2, name: 'Fixed' }, { id: 3, name: 'Variable' }, { id: 5, name: 'Savings & debt' }];
+  const items = [{ id: 1, name: 'Jarryd', category_id: 1, budget_amount: 4000, is_active: true }, { id: 10, name: 'Mortgage', category_id: 2, budget_amount: 2000, is_active: true },
+    { id: 20, name: 'Food', category_id: 3, budget_amount: 1500, is_active: true }, { id: 21, name: 'Health & Gym', category_id: 3, budget_amount: 50, is_active: true },
+    { id: 70, name: 'Holiday Spending', category_id: 3, budget_amount: 0, is_active: true, is_holiday: true }];
+  const months = [{ id: 5, month_label: 'December 2026', month_date: '2026-12-01', start_date: '2026-11-25' }, { id: 7, month_label: 'January 2027', month_date: '2027-01-01', start_date: '2026-12-24' }, { id: 8, month_label: 'February 2027', month_date: '2027-02-01', start_date: '2027-01-25' }];
+  const tx = (id, d, desc, amount) => ({ id, user_id: U, account_id: 'card', transaction_date: d, description: desc, amount });
+  const t = makeDb({
+    budget_categories: cats, budget_items: items, budget_months: months,
+    budget_goals: [{ id: 6, name: 'SA Trip', goal_type: 'spend', target_amount: 5000, current_amount: 5000, target_date: '2027-01-30', is_active: true, trip_from: '2027-01-28', trip_to: '2027-02-10', trip_extra: 700 }],
+    ob_descriptor_rules: [{ id: 1, pattern: 'TESCO', item_id: 20, action: 'map' }, { id: 2, pattern: 'PUREGYM', item_id: 21, action: 'map' }, { id: 3, pattern: 'MORTGAGE CO', item_id: 10, action: 'map' }],
+    ob_transactions: [tx(1, '2026-12-01', 'PUREGYM', -40), tx(2, '2027-01-01', 'PUREGYM', -40), tx(3, '2027-01-02', 'TESCO', -30),
+      tx(10, '2027-01-30', 'TESCO', -55), tx(11, '2027-02-01', 'PUREGYM', -40), tx(12, '2027-02-01', 'MORTGAGE CO', -2000), tx(13, '2027-02-02', 'TESCO', 12), tx(14, '2027-01-27', 'TESCO', -20), tx(15, '2027-02-10', 'TESCO', -8)],
+    ob_transaction_mappings: [1, 2, 3].map((id) => ({ id, user_id: U, transaction_id: id, month_id: id === 1 ? 5 : 7, item_id: id === 3 ? 20 : 21, confirmed: true, ignored: false })),
+    month_actuals: [], month_budgets: [], budget_debts: [],
+  });
+  await categoriseTransactions(t.sb, { transactions: t.db.ob_transactions.filter((x) => x.id >= 10), items, months, userId: U });
+  const lineOf = (id) => t.db.ob_transaction_mappings.find((m) => m.transaction_id === id)?.item_id;
+  check(lineOf(10) === 70 && lineOf(15) === 70, 'shop spending while away (first and last day) goes on Holiday Spending, confirmed');
+  check(t.db.ob_transaction_mappings.find((m) => m.transaction_id === 10).confirmed === true, 'and it is confirmed like any rule match');
+  check(lineOf(11) === 21, 'the gym, paid in each of the two months before, stays on Health & Gym');
+  check(lineOf(12) === 10, 'a direct debit stays on its Fixed line');
+  check(lineOf(13) === 20, 'a refund while away stays on its usual line');
+  check(lineOf(14) === 20, 'the day before the trip is a normal day');
+  check(Number(t.db.month_actuals.find((x) => x.month_id === 8 && x.item_id === 70)?.actual_amount) === 63, "February's holiday line holds £63");
+  // Re-filing a holiday purchase by hand teaches no rule.
+  t.db.ob_transactions.push(tx(16, '2027-02-03', 'BILTONG SHOP', -25));
+  t.db.ob_transaction_mappings.push({ id: 40, user_id: U, transaction_id: 16, month_id: 8, item_id: null, confirmed: false, ignored: false });
+  await decide(t.sb, { ...t.db.ob_transaction_mappings.find((m) => m.id === 40), ob_transactions: t.db.ob_transactions.find((x) => x.id === 16) }, { itemId: 70, confirmed: true, ignored: false });
+  check(!t.db.ob_descriptor_rules.some((r) => r.pattern === 'BILTONG SHOP') && t.db.ob_descriptor_rules.length === 3, 'confirming a holiday purchase teaches no rule');
+
+  // The plan for February: the trip is told, the extra is added to the spending money, and the holiday line is left out of habits.
+  const RealDate = Date; const now = RealDate.parse('2027-01-26T12:00:00Z');
+  globalThis.Date = class extends RealDate { constructor(...a) { if (a.length) super(...a); else super(now); } static now() { return now; } };
+  const base = { budget_categories: cats, budget_items: items, budget_months: months,
+    budget_goals: [{ id: 6, name: 'SA Trip', goal_type: 'spend', pay_by: 'card', target_amount: 5000, current_amount: 5000, target_date: '2027-01-30', is_active: true, priority: 1, trip_from: '2027-01-28', trip_to: '2027-02-10', trip_extra: 700 }],
+    month_actuals: [{ month_id: 7, item_id: 20, actual_amount: 1200 }, { month_id: 7, item_id: 70, actual_amount: 400 }, { month_id: 8, item_id: 1, actual_amount: 4000 }], ob_transactions: [], ob_transaction_mappings: [] };
+  const withTrip = await gatherPlanInput(makeDb(base).sb, 8);
+  const noTrip = await gatherPlanInput(makeDb({ ...base, budget_goals: [{ ...base.budget_goals[0], trip_from: null, trip_to: null, trip_extra: null }] }).sb, 8);
+  globalThis.Date = RealDate;
+  const g1 = withTrip.spending_allowance_guide, g0 = noTrip.spending_allowance_guide;
+  check(g1.trip_this_month && g1.trip_this_month.extra_spending_money === 700 && g1.trip_this_month.trips[0].days_away_this_month === 14, 'the trip is in February: 14 days away, £700 extra');
+  check(Math.abs(g1.allowance_for_month - (g0.allowance_for_month + 700) + (spendingAllowance(g0.free_after_one_offs_and_commitments, g0.base).allowance_for_month - spendingAllowance(g0.free_after_one_offs_and_commitments - 700, g0.base).allowance_for_month)) < 0.01, 'the £700 comes off first and is added to the spending money');
+  const jan = withTrip.scorecard.find((r) => r.month === 'January 2027');
+  check(jan.holiday_spending === 400 && jan.day_to_day_without_holiday === 1200, "January's scorecard keeps holiday spending apart");
+  check(g1.what_recent_months_really_cost.find((r) => r.month === 'January 2027').day_to_day_total === 1200, 'a usual month is judged without the holiday');
+  check(!withTrip.line_history.some((l) => l.item_id === 70) && withTrip.goals[0].trip.from === '2027-01-28', 'the holiday line has no history to judge; the goal carries the dates');
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);
