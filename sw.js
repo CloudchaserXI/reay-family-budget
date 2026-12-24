@@ -1,4 +1,4 @@
-const CACHE_NAME = 'reay-budget-v72';
+const CACHE_NAME = 'reay-budget-v73';
 
 // Assets to cache on install — the full app shell
 const PRECACHE = [

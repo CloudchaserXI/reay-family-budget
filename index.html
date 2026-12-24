@@ -1034,68 +1034,99 @@ function Budget({d,session}){
 
 // ── History ───────────────────────────────────────────────────────────────────
 function History({d}){
-  const{categories,items,actuals,monthBudgets,adhocList}=d;
-  // Only months that have begun: the next one can exist early, with nothing spent in it.
-  const months=d.months.filter(m=>(m.start_date||m.month_date)<=toISO(new Date()));
-  const expenseCats=categories.filter(c=>c.name!=='Income');
-  const incomeCats=categories.filter(c=>c.name==='Income');
-  const getBudgetForMonth=(mId,iId)=>{const mb=monthBudgets.find(b=>b.month_id===mId&&b.item_id===iId);if(mb)return parseFloat(mb.budget_amount);const it=items.find(i=>i.id===iId);return it?parseFloat(it.budget_amount):0;};
-  const monthStats=months.map(m=>{
+  const{categories,actuals,adhocList=[],obMappings=[],obTransactions=[],debts=[]}=d;
+  // Retired lines still hold past spending, so every line counts here, not only the ones in use today.
+  const lines=d.allItems&&d.allItems.length?d.allItems:d.items;
+  const today=toISO(new Date());
+  const started=d.months.filter(m=>(m.start_date||m.month_date)<=today);
+  const current=monthInProgress(d.months);
+  const kindOf=i=>categoryKind(categories.find(c=>c.id===i.category_id)?.name);
+  const plus7=iso=>{const x=new Date(iso+'T00:00:00');x.setDate(x.getDate()+7);return toISO(x);};
+  // The first day each card in the bank feed was seen: before it, that card’s purchases are missing.
+  const feedCards=debts.filter(x=>x.ob_account_uid!=null).map(x=>{const uid=String(x.ob_account_uid);let first=null;for(const t of obTransactions){if(String(t.account_id)!==uid)continue;const dt=String(t.transaction_date||'').slice(0,10);if(dt&&(!first||dt<first))first=dt;}return{name:x.name,first};});
+  const notFollowed=debts.filter(x=>x.ob_account_uid==null).map(x=>x.name);
+  // What happened, from the bank only. A line with nothing spent counts as nothing (never its budget figure).
+  // Spending is bills plus day-to-day. Card repayments and money sent to savings or goals are not spending: the
+  // purchases are already counted on their own lines, so they are shown apart as where the rest went.
+  const stats=started.map(m=>{
     const ma=actuals.filter(a=>a.month_id===m.id);
-    const adhoc=adhocList.filter(a=>a.month_id===m.id).reduce((s,a)=>s+parseFloat(a.amount),0);
-    const income=items.filter(i=>incomeCats.find(c=>c.id===i.category_id)).reduce((s,i)=>{const a=ma.find(a=>a.item_id===i.id);return s+(a?+a.actual_amount:getBudgetForMonth(m.id,i.id))},0)+adhoc;
-    const expenses=items.filter(i=>expenseCats.find(c=>c.id===i.category_id)).reduce((s,i)=>{const a=ma.find(a=>a.item_id===i.id);return s+(a?+a.actual_amount:getBudgetForMonth(m.id,i.id))},0);
-    return{id:m.id,label:m.month_label,income,expenses,surplus:income-expenses,hasActuals:ma.length>0};
+    const adhoc=adhocList.filter(a=>a.month_id===m.id).reduce((t,a)=>t+(parseFloat(a.amount)||0),0);
+    const actOf=i=>{const a=ma.find(a=>a.item_id===i.id);return a?(parseFloat(a.actual_amount)||0):0;};
+    const sumKind=k=>lines.filter(i=>kindOf(i)===k).reduce((t,i)=>t+actOf(i),0);
+    const income=sumKind('income')+adhoc,fixed=sumKind('fixed'),variable=sumKind('variable'),spent=fixed+variable;
+    const moved=lines.filter(i=>kindOf(i)==='commit').map(i=>({name:i.name,amount:actOf(i)})).filter(x=>Math.abs(x.amount)>=0.5);
+    const late=feedCards.filter(c=>!c.first||c.first>plus7(m.start_date||m.month_date)).map(c=>c.name);
+    const waiting=obMappings.filter(x=>x.month_id===m.id&&!x.confirmed&&!x.ignored&&x.source!=='history-old').length;
+    return{id:m.id,label:m.month_label,income,fixed,variable,spent,left:income-spent,moved,hasData:ma.length>0,inProgress:!!current&&current.id===m.id,late,waiting};
   });
-  const catData=months.map(m=>{
-    const ma=actuals.filter(a=>a.month_id===m.id);
-    const row={name:m.month_label};
-    expenseCats.forEach(cat=>{row[cat.name]=items.filter(i=>i.category_id===cat.id).reduce((s,i)=>{const a=ma.find(a=>a.item_id===i.id);return s+(a?+a.actual_amount:getBudgetForMonth(m.id,i.id))},0);});
-    return row;
-  });
+  const shown=stats.filter(x=>x.hasData);
+  const hidden=stats.length-shown.length;
+  const done=shown.filter(x=>!x.inProgress);
+  const tot=done.reduce((t,x)=>({income:t.income+x.income,spent:t.spent+x.spent,left:t.left+x.left}),{income:0,spent:0,left:0});
+  const signed=n=>(n<0?'−':'+')+gbp(Math.abs(n));
+  const anyLate=done.some(x=>x.late.length>0);
+  const fig=(label,value,cls)=>React.createElement('div',{className:'rounded-lg bg-slate-50 px-3 py-2'},React.createElement('p',{className:'text-xs text-slate-500'},label),React.createElement('p',{className:'text-xl font-bold tabular-nums '+(cls||'text-slate-800')},value));
+  const row=(label,value,cls)=>React.createElement('div',{className:'flex justify-between text-sm'},React.createElement('span',{className:'text-slate-500'},label),React.createElement('span',{className:'font-semibold tabular-nums '+(cls||'text-slate-700')},value));
   return React.createElement('div',{className:'space-y-6 fade-in'},
-    React.createElement('div',null,React.createElement('h2',{className:'text-xl font-bold text-slate-800'},'History'),React.createElement('p',{className:'text-slate-400 text-sm mt-0.5'},'Month by month overview')),
-    months.length===0
-      ?React.createElement(Card,null,React.createElement('div',{className:'text-center py-8'},React.createElement('p',{className:'text-4xl mb-3'},'📅'),React.createElement('p',{className:'text-slate-600 font-medium'},'No months yet')))
+    React.createElement('div',null,React.createElement('h2',{className:'text-xl font-bold text-slate-800'},'History'),React.createElement('p',{className:'text-slate-400 text-sm mt-0.5'},'What came in and what was spent, month by month, from the bank')),
+    shown.length===0
+      ?React.createElement(Card,null,React.createElement('div',{className:'text-center py-8'},React.createElement('p',{className:'text-4xl mb-3'},'📅'),React.createElement('p',{className:'text-slate-600 font-medium'},'No months with bank data yet')))
       :React.createElement(React.Fragment,null,
+          done.length>0&&React.createElement(Card,null,
+            React.createElement('h3',{className:'font-semibold text-slate-700 mb-3'},done.length===1?done[0].label:done[0].label+' to '+done[done.length-1].label+' · '+done.length+' finished months'),
+            React.createElement('div',{className:'grid grid-cols-1 sm:grid-cols-3 gap-3'},
+              fig('Came in',gbp(tot.income)),
+              fig('Spent (bills and day-to-day)',gbp(tot.spent)),
+              fig(tot.left>=0?'Left after spending':'Spent more than came in',signed(tot.left),tot.left>=0?'text-emerald-600':'text-red-500')),
+            React.createElement('p',{className:'text-xs text-slate-500 mt-3'},'Left after spending is what was free to pay the cards down, send to savings and goals, or stay in the account. Payments to cards and to savings are not counted as spending, because the purchases behind them are already counted on their own lines.'),
+            anyLate&&React.createElement('p',{className:'text-xs text-amber-700 mt-1'},'Some months began before a card joined the bank feed (noted on each month). That card’s purchases are missing there, so spending in those months is understated.'),
+            notFollowed.length>0&&React.createElement('p',{className:'text-xs text-amber-700 mt-1'},'Not followed by the bank feed: '+notFollowed.join(', ')+'. Purchases there are not counted; what you pay towards it shows under each month’s cards, savings and goals.'),
+            hidden>0&&React.createElement('p',{className:'text-xs text-slate-400 mt-1'},hidden+' earlier month'+(hidden===1?' has':'s have')+' no bank data and '+(hidden===1?'is':'are')+' not shown.')),
           React.createElement(Card,null,
-            React.createElement('h3',{className:'font-semibold text-slate-700 mb-4'},'Income vs Expenses'),
+            React.createElement('h3',{className:'font-semibold text-slate-700 mb-4'},'Came in against spent'),
             React.createElement(ResponsiveContainer,{width:'100%',height:260},
-              React.createElement(BarChart,{data:monthStats,margin:{top:5,right:10,left:0,bottom:5}},
+              React.createElement(BarChart,{data:shown,margin:{top:5,right:10,left:0,bottom:5}},
                 React.createElement(CartesianGrid,{strokeDasharray:'3 3',stroke:'#f1f5f9'}),
                 React.createElement(XAxis,{dataKey:'label',tick:{fontSize:12}}),
-                React.createElement(YAxis,{tick:{fontSize:10},tickFormatter:v=>`£${(v/1000).toFixed(1)}k`}),
+                React.createElement(YAxis,{tick:{fontSize:10},tickFormatter:v=>'£'+(v/1000).toFixed(1)+'k'}),
                 React.createElement(Tooltip,{formatter:v=>gbp(v)}),
                 React.createElement(Legend),
-                React.createElement(Bar,{dataKey:'income',fill:'#10B981',radius:[4,4,0,0],name:'Income'}),
-                React.createElement(Bar,{dataKey:'expenses',fill:'#1B3A6B',radius:[4,4,0,0],name:'Expenses'}),
-                React.createElement(Bar,{dataKey:'surplus',fill:'#8B5CF6',radius:[4,4,0,0],name:'Surplus'})
+                React.createElement(Bar,{dataKey:'income',fill:'#10B981',radius:[4,4,0,0],name:'Came in'}),
+                React.createElement(Bar,{dataKey:'spent',fill:'#1B3A6B',radius:[4,4,0,0],name:'Spent'}),
+                React.createElement(Bar,{dataKey:'left',fill:'#8B5CF6',radius:[4,4,0,0],name:'Left after spending'})
               )
             )
           ),
           React.createElement(Card,null,
-            React.createElement('h3',{className:'font-semibold text-slate-700 mb-4'},'Spending Breakdown by Category'),
+            React.createElement('h3',{className:'font-semibold text-slate-700 mb-4'},'Spending: bills and day-to-day'),
             React.createElement(ResponsiveContainer,{width:'100%',height:260},
-              React.createElement(BarChart,{data:catData,margin:{top:5,right:10,left:0,bottom:5}},
+              React.createElement(BarChart,{data:shown,margin:{top:5,right:10,left:0,bottom:5}},
                 React.createElement(CartesianGrid,{strokeDasharray:'3 3',stroke:'#f1f5f9'}),
-                React.createElement(XAxis,{dataKey:'name',tick:{fontSize:12}}),
-                React.createElement(YAxis,{tick:{fontSize:10},tickFormatter:v=>`£${(v/1000).toFixed(1)}k`}),
+                React.createElement(XAxis,{dataKey:'label',tick:{fontSize:12}}),
+                React.createElement(YAxis,{tick:{fontSize:10},tickFormatter:v=>'£'+(v/1000).toFixed(1)+'k'}),
                 React.createElement(Tooltip,{formatter:v=>gbp(v)}),
                 React.createElement(Legend),
-                ...expenseCats.map(cat=>React.createElement(Bar,{key:cat.id,dataKey:cat.name,fill:CAT_COLORS[cat.name]||'#94a3b8',stackId:'a'}))
+                React.createElement(Bar,{dataKey:'fixed',name:'Bills',fill:CAT_COLORS.Fixed,stackId:'a'}),
+                React.createElement(Bar,{dataKey:'variable',name:'Day-to-day',fill:CAT_COLORS.Variable,stackId:'a'})
               )
             )
           ),
           React.createElement('div',{className:'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4'},
-            ...[...monthStats].reverse().map(m=>React.createElement(Card,{key:m.id},
+            ...[...shown].reverse().map(m=>React.createElement(Card,{key:m.id},
               React.createElement('div',{className:'flex items-start justify-between mb-4'},
-                React.createElement('div',null,React.createElement('h3',{className:'font-bold text-slate-800 text-lg'},m.label),React.createElement('p',{className:'text-xs text-slate-400 mt-0.5'},m.hasActuals?'Actuals recorded':'Budget estimates')),
-                React.createElement(Badge,{color:m.surplus>=0?'green':'red'},m.surplus>=0?'✓ On track':'⚠ Over')
+                React.createElement('div',null,React.createElement('h3',{className:'font-bold text-slate-800 text-lg'},m.label),React.createElement('p',{className:'text-xs text-slate-400 mt-0.5'},m.inProgress?'In progress: figures so far':'From the bank')),
+                m.inProgress?React.createElement(Badge,{color:'slate'},'So far'):React.createElement(Badge,{color:m.left>=0?'green':'red'},m.left>=0?'✓ Within income':'⚠ Over income')
               ),
               React.createElement('div',{className:'space-y-2.5'},
-                React.createElement('div',{className:'flex justify-between text-sm'},React.createElement('span',{className:'text-slate-500'},'Income'),React.createElement('span',{className:'font-semibold text-emerald-600'},gbp(m.income))),
-                React.createElement('div',{className:'flex justify-between text-sm'},React.createElement('span',{className:'text-slate-500'},'Expenses'),React.createElement('span',{className:'font-semibold text-slate-700'},gbp(m.expenses))),
-                React.createElement('div',{className:'pt-2 border-t border-slate-100 flex justify-between text-sm'},React.createElement('span',{className:'font-medium text-slate-600'},'Surplus'),React.createElement('span',{className:`font-bold ${m.surplus>=0?'text-emerald-600':'text-red-500'}`},`${m.surplus>=0?'+':''}${gbp(m.surplus)}`))
+                row('Came in',gbp(m.income),'text-emerald-600'),
+                row('Bills',gbp(m.fixed)),
+                row('Day-to-day',gbp(m.variable)),
+                React.createElement('div',{className:'pt-2 border-t border-slate-100 flex justify-between text-sm'},React.createElement('span',{className:'font-medium text-slate-600'},m.left>=0?'Left after spending':'Spent more than came in'),React.createElement('span',{className:'font-bold tabular-nums '+(m.left>=0?'text-emerald-600':'text-red-500')},signed(m.left))),
+                m.moved.length>0&&React.createElement('div',{className:'pt-2 border-t border-slate-100 space-y-1'},
+                  React.createElement('p',{className:'text-xs text-slate-400'},'Cards, savings and goals (not spending)'),
+                  ...m.moved.map(x=>React.createElement('div',{key:x.name,className:'flex justify-between text-xs text-slate-500'},React.createElement('span',null,x.name),React.createElement('span',{className:'tabular-nums'},gbp(x.amount))))),
+                m.late.length>0&&React.createElement('p',{className:'text-xs text-amber-700'},'Not in the bank feed yet this month: '+m.late.join(', ')+'. Spending is understated.'),
+                m.waiting>0&&React.createElement('p',{className:'text-xs text-amber-700'},m.waiting+' bank line'+(m.waiting===1?'':'s')+' still to review in Banking.')
               )
             ))
           )
