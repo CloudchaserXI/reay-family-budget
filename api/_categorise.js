@@ -53,13 +53,21 @@ export function normaliseDescription(desc) {
 
 // Records (or refreshes) a rule from a user decision. item_id null + action
 // 'ignore' means "this is not spending: skip it next time".
-// Descriptions that do not say what the money was for: a cash machine (LNK ...) or PayPal with no shop named. One answer
-// says nothing about the next, so no rule is learned from them; each is matched on its own.
-export const saysNothing = (pattern) => /^(LNK .*|PAYPAL PAYMENT)$/.test(pattern || '');
-
-export async function learnRule(sb, { description, itemId, action = 'map', source = 'confirm' }) {
+// What a rule is filed under. Usually the payee. Two descriptions do not say what the money was for:
+// - a cash machine (LNK ...): never a rule (null), one withdrawal says nothing about the next;
+// - PayPal with no shop named: a set instalment or a one-off purchase. The exact amount tells them apart, so its rule is
+//   for that amount only, and never for a multiple of £5, which a one-off could easily share.
+export function ruleKey(description, amount) {
   const pattern = normaliseDescription(description);
-  if (!pattern || pattern.length < 3 || saysNothing(pattern)) return;
+  if (/^LNK /.test(pattern)) return null;
+  if (pattern !== 'PAYPAL PAYMENT') return pattern;
+  const pence = Math.round((parseFloat(amount) || 0) * 100);
+  return pence < 0 && pence % 500 !== 0 ? `${pattern} £${(-pence / 100).toFixed(2)}` : null;
+}
+
+export async function learnRule(sb, { description, amount, itemId, action = 'map', source = 'confirm' }) {
+  const pattern = ruleKey(description, amount);
+  if (!pattern || pattern.length < 3) return;
   if (action === 'map' && !itemId) return;
   await sb.from('ob_descriptor_rules').upsert(
     { pattern, example: String(description).slice(0, 120), action, item_id: action === 'map' ? itemId : null, source, updated_at: new Date().toISOString() },
@@ -124,7 +132,7 @@ export async function categoriseTransactions(sb, { transactions, items, months, 
   const forClaude = [];
   const hitRuleIds = [];
   for (const tx of transactions) {
-    const rule = rules.get(normaliseDescription(tx.description));
+    const rule = rules.get(ruleKey(tx.description, tx.amount));
     // Money in from a payee marked review_credits (e.g. Charlie: savings back or a Vinted sale) is suggested, never confirmed.
     if (rule && rule.review_credits && parseFloat(tx.amount) > 0 && rule.action !== 'ignore' && !(isHistory(tx) && validItemIds.has(rule.item_id))) {
       await saveMapping(tx, { itemId: validItemIds.has(rule.item_id) ? rule.item_id : null, confidence: 0.5, source: 'rule-review', confirmed: false, ignored: false });
@@ -188,14 +196,14 @@ export async function categoriseTransactions(sb, { transactions, items, months, 
         const ok = await saveMapping(tx, { itemId, confidence, source: counts ? 'history' : 'history-skip', confirmed: counts, ignored: !counts });
         if (ok && counts) out.autoConfirmed++;
         if (ok && !counts) out.ignored++;
-        if (ok && counts && confidence >= AUTO_CONFIRM && !incomeItemIds.has(itemId) && (!trip || itemId !== trip.holidayId)) await learnRule(sb, { description: tx.description, itemId, action: 'map', source: 'ai' });
+        if (ok && counts && confidence >= AUTO_CONFIRM && !incomeItemIds.has(itemId) && (!trip || itemId !== trip.holidayId)) await learnRule(sb, { description: tx.description, amount: tx.amount, itemId, action: 'map', source: 'ai' });
         continue;
       }
       const ok = await saveMapping(tx, { itemId, confidence, source, confirmed: autoConfirmed, ignored: false });
       if (ok && autoConfirmed) {
         out.autoConfirmed++;
         // A purchase on holiday teaches no rule: the same shop at home belongs on its usual line.
-        if (!trip || itemId !== trip.holidayId) await learnRule(sb, { description: tx.description, itemId, action: 'map', source: 'ai' });
+        if (!trip || itemId !== trip.holidayId) await learnRule(sb, { description: tx.description, amount: tx.amount, itemId, action: 'map', source: 'ai' });
       }
     }
     processed += batch.length;
@@ -230,6 +238,7 @@ Respond with only a JSON array, one entry per transaction in the same order:
 
 Rules:
 - itemId null when no line fits or you are unsure.
+- "PAYPAL PAYMENT" with no shop named can be a set instalment or any one-off purchase, and a cash machine withdrawal (LNK ...) can be for anything: itemId null, confidence 0, whatever the payees above suggest.
 - confidence ${AUTO_CONFIRM} or above only when the match is clear from the description (for example a direct debit named after the payee of a line, or a payee from the list above).
 - Debits are spending; credits are income or transfers.
 - A line marked "on credit card" was bought with that card: match it to the line for what was bought, exactly as if it had been paid from the current account. A credit on a credit card is a refund: match it to the line the purchase belongs to, with confidence below ${AUTO_CONFIRM}. Interest and fees charged by a card: itemId null unless a line is plainly for card interest.

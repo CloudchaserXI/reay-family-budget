@@ -347,14 +347,28 @@ const seed = {
   globalThis.fetch = realFetch;
 }
 
-// 10. No rule from a description that does not say what was bought.
+// 10. Descriptions that do not say what was bought: cash teaches nothing, unnamed PayPal only by exact amount.
 {
   const learned = [];
   const sb = { from: () => ({ upsert: async (r) => { learned.push(r.pattern); return { error: null }; } }) };
-  for (const d of ['PAYPAL PAYMENT', 'LNK TESCO SHEFFORD', 'PAYPAL *SPOTIFY*P4', 'TESCO STORES 3297']) await learnRule(sb, { description: d, itemId: 1 });
-  await learnRule(sb, { description: 'LNK TESCO SHEFFORD', action: 'ignore' });
-  check(!learned.some((p) => /^LNK|^PAYPAL PAYMENT$/.test(p)), 'cash machines and unnamed PayPal payments teach no rule');
-  check(learned.length === 2, 'a PayPal payment naming the shop, and an ordinary shop, still do');
+  const learn = (description, amount) => learnRule(sb, { description, amount, itemId: 1 });
+  await learn('LNK TESCO SHEFFORD', -50); await learn('PAYPAL PAYMENT', -100);
+  await learnRule(sb, { description: 'LNK TESCO SHEFFORD', amount: -50, action: 'ignore' });
+  check(!learned.length, 'cash and a round unnamed PayPal payment teach no rule');
+  await learn('PAYPAL PAYMENT', '-41.37'); await learn('PAYPAL *SPOTIFY*P4', -21.99);
+  check(learned.join('|') === 'PAYPAL PAYMENT £41.37|PAYPAL SPOTIFY', 'an instalment is learned by its amount, a named shop by its name', learned.join('|'));
+
+  const items = [{ id: 20, name: 'Buy Now Pay Later', category_id: 3, is_active: true }];
+  const months = [{ id: 1, month_label: 'November 2026', month_date: '2026-11-01', start_date: '2026-10-23' }];
+  const tx = (id, amount) => ({ id, user_id: U, transaction_date: '2026-11-02', description: 'PAYPAL PAYMENT', amount });
+  const t = makeDb({ budget_categories: [{ id: 1, name: 'Income' }, { id: 3, name: 'Variable' }], budget_items: items, budget_months: months, budget_goals: [], budget_debts: [], ob_descriptor_rules: [{ id: 1, pattern: 'PAYPAL PAYMENT £41.37', action: 'map', item_id: 20 }], ob_transactions: [tx(1, -41.37), tx(2, -27.5)], ob_transaction_mappings: [], month_actuals: [] });
+  const realFetch = globalThis.fetch; process.env.ANTHROPIC_API_KEY = 'test';
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({ content: [{ type: 'text', text: '[{"index":0,"itemId":null,"confidence":0}]' }] }) });
+  await categoriseTransactions(t.sb, { transactions: t.db.ob_transactions, items, months, userId: U });
+  globalThis.fetch = realFetch;
+  const m = (id) => t.db.ob_transaction_mappings.find((x) => x.transaction_id === id);
+  check(m(1)?.confirmed === true && m(1).item_id === 20, 'next month the same amount files itself');
+  check(m(2)?.confirmed === false && !m(2).item_id, 'a different amount waits for review');
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

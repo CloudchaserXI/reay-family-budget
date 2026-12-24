@@ -1,5 +1,5 @@
 import { adjustActual, syncIncomeBudget, settleFixedPeriods, earlyPayMonth, ensureMonthsThrough, monthIdFor, nextMonthStart } from './_enablebanking.js';
-import { learnRule, normaliseDescription } from './_categorise.js';
+import { learnRule, normaliseDescription, ruleKey } from './_categorise.js';
 
 // Deciding what one bank line is, shared by the review clicks (ob-confirm), splitting a line, and filing goal
 // payments after a pull or an import.
@@ -123,9 +123,9 @@ export async function decide(sb, mapping, body) {
   // Nor does a holiday purchase: the same shop at home belongs on its usual line.
   const onHoliday = (lineRows || []).some((l) => l.is_holiday && (l.id === next.item_id || l.id === mapping.item_id));
   if (body.learn !== false && tx.description && !keepRule && !isSplit && !onHoliday && !next.oneoff_id && !mapping.oneoff_id) {
-    if (nowCounted) await learnRule(sb, { description: tx.description, itemId: next.item_id, action: 'map', source: 'confirm' });
-    else if (next.ignored) await learnRule(sb, { description: tx.description, action: 'ignore', source: 'skip' });
-    else if (wasCounted) await sb.from('ob_descriptor_rules').delete().eq('pattern', normaliseDescription(tx.description));
+    if (nowCounted) await learnRule(sb, { description: tx.description, amount: tx.amount, itemId: next.item_id, action: 'map', source: 'confirm' });
+    else if (next.ignored) await learnRule(sb, { description: tx.description, amount: tx.amount, action: 'ignore', source: 'skip' });
+    else if (wasCounted) await sb.from('ob_descriptor_rules').delete().eq('pattern', ruleKey(tx.description, tx.amount) || '');
   }
 }
 
