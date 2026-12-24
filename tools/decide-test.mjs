@@ -4,7 +4,7 @@
 import { decide, splitLine, fileGoalPayments } from '../api/_decide.js';
 import { dropAlreadyHeld } from '../api/_enablebanking.js';
 import { categoriseTransactions } from '../api/_categorise.js';
-import { gatherPlanInput, spendingAllowance } from '../api/_plan.js';
+import { gatherPlanInput, spendingAllowance, monthUsual } from '../api/_plan.js';
 
 let pass = 0, fail = 0;
 const check = (ok, what) => { if (ok) { pass++; console.log('PASS ' + what); } else { fail++; console.log('FAIL ' + what); } };
@@ -292,6 +292,35 @@ const seed = {
   check(jan.holiday_spending === 400 && jan.day_to_day_without_holiday === 1200, "January's scorecard keeps holiday spending apart");
   check(g1.what_recent_months_really_cost.find((r) => r.month === 'January 2027').day_to_day_total === 1200, 'a usual month is judged without the holiday');
   check(!withTrip.line_history.some((l) => l.item_id === 70) && withTrip.goals[0].trip.from === '2027-01-28', 'the holiday line has no history to judge; the goal carries the dates');
+}
+
+// 8. Usual months: Christmas and a week or more away are left out of averages and habits; a hand setting wins.
+{
+  const ms = [{ id: 1, month_label: 'September 2026', month_date: '2026-09-01', start_date: '2026-08-25' }, { id: 2, month_label: 'October 2026', month_date: '2026-10-01', start_date: '2026-09-25' },
+    { id: 3, month_label: 'November 2026', month_date: '2026-11-01', start_date: '2026-10-23' }, { id: 4, month_label: 'December 2026', month_date: '2026-12-01', start_date: '2026-11-25' },
+    { id: 5, month_label: 'January 2027', month_date: '2027-01-01', start_date: '2026-12-24' }, { id: 6, month_label: 'February 2027', month_date: '2027-02-01', start_date: '2027-01-25' }];
+  const trip = [{ id: 6, name: 'SA Trip', is_active: true, trip_from: '2027-01-28', trip_to: '2027-02-10' }];
+  check(monthUsual(ms, ms[3], trip).why === 'Christmas', 'December (25 Nov to 23 Dec) is the run-up to Christmas');
+  check(monthUsual(ms, ms[4], trip).usual === true, 'January 2027 (from 24 Dec: three days of Christmas) is usual');
+  check(monthUsual(ms, ms[5], trip).why === 'away 14 days (SA Trip)', 'February: 14 days away, not usual');
+  check(monthUsual(ms, ms[5], [{ ...trip[0], trip_from: '2027-01-20', trip_to: '2027-01-30' }]).usual === true, 'six days of a trip in a month is still usual');
+  check(monthUsual(ms, { ...ms[3], usual: true }, trip).usual === true && monthUsual(ms, { ...ms[2], usual: false }, trip).why === 'marked by hand as not a usual month', 'a hand setting wins either way');
+  check(monthUsual(ms, ms[2], trip).usual === true, 'November is usual');
+
+  const cats = [{ id: 1, name: 'Income' }, { id: 3, name: 'Variable' }];
+  const items = [{ id: 1, name: 'Jarryd', category_id: 1, budget_amount: 4000, is_active: true }, { id: 20, name: 'Food', category_id: 3, budget_amount: 700, is_active: true }];
+  const RealDate = Date; const now = RealDate.parse('2027-01-05T12:00:00Z');
+  globalThis.Date = class extends RealDate { constructor(...a) { if (a.length) super(...a); else super(now); } static now() { return now; } };
+  const inp = await gatherPlanInput(makeDb({ budget_categories: cats, budget_items: items, budget_months: ms.slice(0, 5), budget_goals: trip,
+    month_actuals: [[1, 600], [2, 620], [3, 650], [4, 1500], [5, 100]].map(([month_id, v]) => ({ month_id, item_id: 20, actual_amount: v })).concat([{ month_id: 5, item_id: 1, actual_amount: 4000 }]),
+    ob_transactions: [], ob_transaction_mappings: [] }).sb, 5);
+  globalThis.Date = RealDate;
+  const food = inp.line_history.find((l) => l.item_id === 20);
+  check(food.usual_month_average === 623.33 && food.usual_months_counted === 3, 'Food averages £623 over three usual months, not £843 with Christmas');
+  check(food.months.find((m) => m.month === 'December 2026').not_usual === 'Christmas', 'line history marks December as Christmas');
+  check(!inp.lines_to_look_at.some((l) => l.item_id === 20), "December's £1,500 is not read as Food jumping");
+  check(inp.usual_months.left_out[0].month === 'December 2026' && inp.usual_months.this_month === 'a usual month', 'the plan is told which months were left out, and that January is usual');
+  check(inp.scorecard.find((r) => r.month === 'December 2026').usual_month === false, "December's scorecard row still shows what happened, marked not usual");
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

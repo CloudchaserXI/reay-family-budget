@@ -572,8 +572,20 @@ function Dashboard({d,go}){
 }
 
 // ── Budget ────────────────────────────────────────────────────────────────────
+// Whether a budget month is a usual one (the same rule as monthUsual in api/_plan.js): set by hand (usual true/false),
+// or else not usual when it holds a week or more of 1-26 December (the run-up to Christmas) or of a trip. Unusual months are left out of the
+// suggested figures and the plan's averages; their spending still counts as what happened.
+function monthUsual(months,m,goals){
+  if(m.usual===true)return{usual:true,auto:false};
+  if(m.usual===false)return{usual:false,auto:false,why:m.unusual_note||'marked by hand'};
+  const start=m.start_date||m.month_date;const end=new Date(Date.parse(monthAfter(months,m).start+'T00:00:00Z')-864e5).toISOString().slice(0,10);
+  const day=iso=>Date.parse(iso+'T00:00:00Z')/864e5;const overlap=(a,b)=>Math.min(day(b),day(end))-Math.max(day(a),day(start))+1;
+  const why=[];for(const y of new Set([start.slice(0,4),end.slice(0,4)]))if(overlap(y+'-12-01',y+'-12-26')>=7)why.push('Christmas');
+  for(const g of goals||[]){if(g.is_active===false||!g.trip_from||!g.trip_to)continue;const away=overlap(g.trip_from,g.trip_to);if(away>=7)why.push('away '+Math.round(away)+' days ('+g.name+')');}
+  return why.length?{usual:false,auto:true,why:why.join(', ')}:{usual:true,auto:true};
+}
 function Budget({d,session}){
-  const{categories,items,allItems,months,actuals,monthBudgets,adhocList,selectedMonth,setSelectedMonth,refresh,obTransactions,obMappings,patchMappings}=d;
+  const{categories,items,allItems,months,actuals,monthBudgets,adhocList,selectedMonth,setSelectedMonth,refresh,obTransactions,obMappings,patchMappings,goals=[]}=d;
   const[editBudgetKey,setEditBudgetKey]=useState(null);
   const[editNameKey,setEditNameKey]=useState(null);
   const[editActualKey,setEditActualKey]=useState(null);
@@ -623,15 +635,19 @@ function Budget({d,session}){
   // Suggested budget: what the months before this one say each standing figure should be. Fixed = what it last
   // paid; day-to-day = the average of up to the last three months. Only lines that are clearly out are listed.
   const[suggVals,setSuggVals]=useState({});const[suggSkip,setSuggSkip]=useState({});
-  const suggClosed=(()=>{if(!selectedMonth)return[];const idx=months.findIndex(m=>m.id===mid);return idx>0?months.slice(Math.max(0,idx-6),idx):[];})();
+  // Day-to-day figures come from usual months only (up to six of the last twelve); Fixed from the last payment in any month.
+  const suggAll=(()=>{if(!selectedMonth)return[];const idx=months.findIndex(m=>m.id===mid);return idx>0?months.slice(Math.max(0,idx-12),idx):[];})();
+  const suggClosed=suggAll.filter(m=>monthUsual(months,m,goals).usual).slice(-6);
+  const suggLeftOut=suggAll.filter(m=>!monthUsual(months,m,goals).usual).slice(-3);
   const suggestions=(()=>{
-    if(!suggClosed.length)return[];const out=[];
+    if(!suggAll.length)return[];const out=[];
     for(const it of items){const k=kind(it);if(k!=='variable'&&k!=='fixed')continue;const std=parseFloat(it.budget_amount)||0;
-      const vals=suggClosed.map(m=>{const a=actuals.find(a=>a.month_id===m.id&&a.item_id===it.id);return a?(parseFloat(a.actual_amount)||0):0;});
+      const valsIn=ms=>ms.map(m=>{const a=actuals.find(a=>a.month_id===m.id&&a.item_id===it.id);return a?(parseFloat(a.actual_amount)||0):0;});
+      const vals=valsIn(suggClosed);
       let sg,basis;
-      if(k==='fixed'){const last=[...vals].reverse().find(v=>v>0);if(!last)continue;sg=Math.round(last*100)/100;basis='what it last paid';if(Math.abs(sg-std)<Math.max(0.25,std*0.01))continue;}
-      else{const recent=vals.slice(-3);if(std<=0&&suggClosed.length<2)continue;const avg=recent.reduce((x,y)=>x+y,0)/recent.length;if(avg<20&&std<20)continue;sg=avg>=50?Math.round(avg/5)*5:Math.round(avg);if(sg<=0&&suggClosed.length<3)continue;basis=recent.length===1?'one month so far':'average of '+recent.length+' months';if(Math.abs(sg-std)<Math.max(20,std*0.1))continue;}
-      out.push({item:it,k,std,suggested:sg,basis,hist:suggClosed.slice(-3).map((m,i)=>m.month_label.slice(0,3)+' '+gbp(vals.slice(-3)[i])).join(' · ')});}
+      if(k==='fixed'){const last=[...valsIn(suggAll)].reverse().find(v=>v>0);if(!last)continue;sg=Math.round(last*100)/100;basis='what it last paid';if(Math.abs(sg-std)<Math.max(0.25,std*0.01))continue;}
+      else{const recent=vals.slice(-3);if(!recent.length)continue;if(std<=0&&suggClosed.length<2)continue;const avg=recent.reduce((x,y)=>x+y,0)/recent.length;if(avg<20&&std<20)continue;sg=avg>=50?Math.round(avg/5)*5:Math.round(avg);if(sg<=0&&suggClosed.length<3)continue;basis=recent.length===1?'one usual month so far':'average of '+recent.length+' usual months';if(Math.abs(sg-std)<Math.max(20,std*0.1))continue;}
+      out.push({item:it,k,std,suggested:sg,basis,hist:k==='fixed'?suggAll.slice(-3).map((m,i)=>m.month_label.slice(0,3)+' '+gbp(valsIn(suggAll).slice(-3)[i])).join(' · '):suggClosed.slice(-3).map((m,i)=>m.month_label.slice(0,3)+' '+gbp(vals.slice(-3)[i])).join(' · ')});}
     return out.sort((x,y)=>Math.abs(y.suggested-y.std)-Math.abs(x.suggested-x.std));
   })().filter(x=>!suggSkip[x.item.id]);
   const suggValue=x=>suggVals[x.item.id]!==undefined?suggVals[x.item.id]:String(x.suggested);
@@ -700,6 +716,15 @@ function Budget({d,session}){
         React.createElement('button',{onClick:()=>editMode?leaveEdit():setEditMode(true),className:editMode?'bg-ember-500 hover:bg-ember-600 text-navy-900 text-sm font-semibold px-4 py-2 rounded-xl shadow-sm':'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 text-sm font-medium px-4 py-2 rounded-xl shadow-sm'},editMode?'Done':'Edit plan')
       )
     ),
+    selectedMonth&&(()=>{const u=monthUsual(months,selectedMonth,goals);const v=selectedMonth.usual===true?'yes':selectedMonth.usual===false?'no':'auto';
+      const setUsual=async val=>{await sb.from('budget_months').update({usual:val==='auto'?null:val==='yes',unusual_note:val==='no'?'marked by hand':null}).eq('id',selectedMonth.id);await refresh();};
+      return React.createElement('div',{className:'flex flex-wrap items-center gap-2 text-xs text-slate-500 -mt-2'},
+        React.createElement('span',{className:'font-semibold '+(u.usual?'text-slate-600':'text-ember-600')},u.usual?'A usual month':'Not a usual month'+(u.why?': '+u.why:'')),
+        React.createElement('span',null,u.usual?'· counts towards suggested figures and the plan’s averages':'· left out of suggested figures and the plan’s averages; its spending still counts'),
+        React.createElement('select',{value:v,onChange:e=>setUsual(e.target.value),className:'bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs text-slate-600','aria-label':'Is this a usual month'},
+          React.createElement('option',{value:'auto'},'Decide by itself (the run-up to Christmas, a week away)'),
+          React.createElement('option',{value:'yes'},'Usual month'),
+          React.createElement('option',{value:'no'},'Not a usual month')));})(),
     mm&&selectedMonth&&React.createElement(MonthPicture,{d,month:selectedMonth}),
     suggestions.length>0&&!editMode&&React.createElement('div',{className:'bg-white rounded-2xl border border-slate-200 shadow-sm px-5 py-3 flex flex-wrap items-center justify-between gap-3'},
       React.createElement('p',{className:'text-sm text-slate-700'},React.createElement('b',null,suggestions.length+' budget figure'+(suggestions.length===1?'':'s')),' look'+(suggestions.length===1?'s':'')+' out of date against what was actually spent.'),
@@ -708,7 +733,7 @@ function Budget({d,session}){
       React.createElement('div',{className:'px-5 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3'},
         React.createElement('div',{className:'flex-1 min-w-[16rem]'},
           React.createElement('p',{className:'font-semibold text-slate-800 text-sm'},'Suggested budget · '+suggestions.length+' line'+(suggestions.length===1?'':'s')),
-          React.createElement('p',{className:'text-xs text-slate-500'},'Worked out from what each line actually cost before this month. Change a figure if you know better, then Use: it becomes the line\u2019s figure from now on.'+(suggClosed.length<2?' Only one month of history so far, so treat these as provisional.':''))),
+          React.createElement('p',{className:'text-xs text-slate-500'},'Worked out from what each line actually cost before this month. Change a figure if you know better, then Use: it becomes the line\u2019s figure from now on.'+(suggClosed.length<2?' Only one usual month of history so far, so treat day-to-day figures as provisional.':'')+(suggLeftOut.length?' Left out as not usual: '+suggLeftOut.map(m=>m.month_label+' ('+monthUsual(months,m,goals).why+')').join(', ')+'.':''))),
         React.createElement('button',{onClick:()=>{if(confirm('Use all '+suggestions.length+' suggested figures as the budget from now on?'))applySuggestions(suggestions);},disabled:saving,className:'bg-navy-800 text-white text-sm font-medium px-4 py-1.5 rounded-lg disabled:opacity-50'},'Use all')),
       React.createElement('div',{className:'divide-y divide-slate-100'},...suggestions.map(x=>React.createElement('div',{key:x.item.id,className:'px-5 py-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm'},
         React.createElement('div',{className:'flex-1 min-w-[12rem]'},
